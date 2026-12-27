@@ -28,19 +28,34 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Prepare runner
+      - name: Free disk space and add swap
+        timeout-minutes: 8
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache /usr/share/swift
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
           sudo fallocate -l 12G "$RUNNER_TEMP/swap"
           sudo chmod 600 "$RUNNER_TEMP/swap"
           sudo mkswap "$RUNNER_TEMP/swap" > /dev/null
           sudo swapon "$RUNNER_TEMP/swap"
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends bc bison ccache cpio device-tree-compiler flex \
-            gcc-aarch64-linux-gnu jq kmod libdw-dev libelf-dev libncurses-dev libssl-dev libzstd-dev \
-            liblz4-tool openssl pahole python3 python3-cryptography rsync zlib1g-dev zstd
           free -h
           df -h "$RUNNER_TEMP"
+
+      # The Azure mirror sometimes drops to ~100 KB/s, so give up on it early.
+      - name: Install packages
+        timeout-minutes: 15
+        run: |
+          packages=(bc bison ccache cpio device-tree-compiler flex jq kmod libdw-dev libelf-dev
+            libssl-dev libzstd-dev openssl pahole python3-cryptography rsync zlib1g-dev zstd)
+          install() {
+            sudo timeout "$1" apt-get update -qq &&
+              sudo timeout "$1" apt-get install -y --no-install-recommends "${packages[@]}"
+          }
+          if ! install 120; then
+            echo "::warning::Azure mirror too slow, switching to archive.ubuntu.com"
+            sudo sed -i 's#azure\.archive\.ubuntu\.com#archive.ubuntu.com#g' \
+              $(sudo grep -rl 'azure\.archive\.ubuntu\.com' /etc/apt)
+            sudo dpkg --configure -a
+            install 600
+          fi
 
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
