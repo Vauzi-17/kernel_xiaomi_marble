@@ -6,6 +6,7 @@
  * mtdoops, into the phone's own `oops` partition. If nobody creates /keep within
  * TIME_LIMIT seconds the phone goes back to fastboot by itself.
  */
+#define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -26,6 +27,7 @@
 #define TIME_LIMIT 900
 #define USB_WAIT 20
 #define SSUSB "/sys/bus/platform/devices/a600000.ssusb/mode"
+#define ANDROID_INIT "/init.android"
 #define GADGET "/config/usb_gadget/g1"
 
 static void say(const char *fmt, ...)
@@ -365,6 +367,79 @@ static long uptime(void)
 	return t.tv_sec;
 }
 
+/*
+ * mtdoops cannot write during a panic, so also copy the kernel log to the last record of the
+ * `oops` partition all the time. Runs as a child process until the phone restarts.
+ */
+static void stream_log(void)
+{
+	static char page[4096] __attribute__((aligned(4096)));
+	static char rec[8192 + 1];
+	off_t pos = 7 * 2097152L, end = pos + 2097152L;
+	int in, out, dirty = 0;
+	size_t used = 8;
+
+	if (!oops_node[0] || fork())
+		return;
+	in = open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	out = open(oops_node, O_WRONLY | O_DIRECT | O_SYNC | O_CLOEXEC);
+	memset(page, 0xff, 8); /* mtdoops: this record is free */
+	while (in >= 0 && out >= 0) {
+		ssize_t n = read(in, rec, sizeof(rec) - 1);
+
+		if (n < 0 && errno == EPIPE)
+			continue;
+		if (n < 0 && errno != EAGAIN)
+			_exit(0); /* the SELinux policy is loaded, logd takes over */
+		if (n <= 0) {
+			if (dirty)
+				pwrite(out, page, sizeof(page), pos);
+			dirty = 0;
+			usleep(5000);
+			continue;
+		}
+		rec[n] = 0;
+		/* "priority,number,microseconds,...;text" */
+		char *text = strchr(rec, ';'), line[1200], *p = strchr(rec, ',');
+		long long us = p && (p = strchr(p + 1, ',')) ? atoll(p + 1) : 0;
+
+		if (!text)
+			continue;
+		text[1 + strcspn(text + 1, "\n")] = 0;
+		int len = snprintf(line, sizeof(line), "[%5lld.%06lld] %.1100s\n", us / 1000000, us % 1000000, text + 1);
+
+		for (int i = 0; i < len; i++) {
+			page[used++] = line[i];
+			dirty = 1;
+			if (used == sizeof(page)) {
+				pwrite(out, page, sizeof(page), pos);
+				memset(page, 0, sizeof(page));
+				used = dirty = 0;
+				pos += sizeof(page);
+				if (pos >= end)
+					_exit(0);
+			}
+		}
+	}
+	_exit(1);
+}
+
+/*
+ * In front of Android's own init this program only sets up the log, so that the kernel log
+ * of a failed first stage survives. That init mounts /proc and /sys itself.
+ */
+static void start_android(char **argv)
+{
+	say("starting Android's init after %ld s", uptime());
+	umount("/sys");
+	umount("/proc");
+	argv[0] = "/init";
+	execv(ANDROID_INIT, argv);
+	mount("proc", "/proc", "proc", 0, NULL);
+	mount("sysfs", "/sys", "sysfs", 0, NULL);
+	say("%s: %s", ANDROID_INIT, strerror(errno));
+}
+
 int main(int argc, char **argv)
 {
 	pid_t sh = -1;
@@ -384,18 +459,23 @@ int main(int argc, char **argv)
 	put("/proc/sys/kernel/panic", "10");
 	put("/proc/sys/kernel/printk_devkmsg", "on");
 	say("started");
-	if (fork() == 0) {
+	if (!access("/bin/busybox", X_OK) && fork() == 0) {
 		execl("/bin/busybox", "busybox", "--install", "-s", "/bin", NULL);
 		_exit(1);
 	}
 	deps = slurp("/lib/modules/modules.dep");
 	load_list("/lib/modules/modules.load");
 	/* UFS probes asynchronously. */
-	for (int i = 0; i < 20 && !oops_node[0]; i++) {
+	for (int i = 0; i < 100 && !oops_node[0]; i++) {
 		nodes();
-		usleep(500000);
+		if (!oops_node[0])
+			usleep(100000);
 	}
 	start_oops_log();
+	if (!access(ANDROID_INIT, X_OK)) {
+		stream_log();
+		start_android(argv);
+	}
 	start_usb();
 	say("up after %ld s", uptime());
 	for (;;) {

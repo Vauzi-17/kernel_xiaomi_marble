@@ -21,6 +21,7 @@ p = argparse.ArgumentParser()
 for name in ("artifacts", "rom_etc", "dsp", "out"):
     p.add_argument(name, type=Path)
 p.add_argument("--data", choices=("ram", "real"), required=True)
+p.add_argument("--adb-key", type=Path, help="public key to trust, only for /data in RAM")
 args = p.parse_args()
 sys.argv = ["vboot_tool.py"]
 vboot = runpy.run_path(str(root / "scripts/vboot_tool.py"), run_name="library")
@@ -68,17 +69,22 @@ for name, body in (("load", "\n".join(Path(x).name for x in names) + "\n"),
 # File systems
 def fstab(body):
     lines = []
+    # The 5.10 device tree names the vbmeta partitions for init. The 6.6 one does not.
+    body = re.sub(r"\bavb(?=,|$)", "avb=vbmeta", body, flags=re.M)
     for line in body.split("\n"):
         mount = (line.split() + ["", ""])[1] if line and line[0] != "#" else ""
         if mount == "/vendor_dlkm":
             lines.append(f"{MODULES} /vendor_dlkm ext4 ro,barrier=1 wait,first_stage_mount")
-            lines.append("overlay /vendor overlay ro,lowerdir=/vendor_dlkm/overlay/vendor:/vendor first_stage_mount")
+            for part in ("vendor", "product") if args.adb_key else ("vendor",):
+                lines.append(f"overlay /{part} overlay ro,lowerdir=/vendor_dlkm/overlay/{part}:/{part} first_stage_mount")
         elif args.data == "ram" and mount == "/metadata":
             lines.append(line.replace("/dev/block/by-name/metadata", METADATA))
         elif args.data == "ram" and mount == "/data":
             lines.append("/dev/block/ram0 /data ext4 noatime,nosuid,nodev latemount,wait,check,formattable")
         elif args.data == "ram" and mount == "/misc":
-            continue  # nothing may ask the bootloader for recovery during a test
+            # The boot control HAL needs one, and vold waits for that HAL. A copy in RAM also
+            # means that nothing can ask the bootloader for recovery during a test.
+            lines.append(line.replace("/dev/block/bootdevice/by-name/misc", "/dev/block/ram1"))
         else:
             lines.append(line)
     result = "\n".join(lines)
@@ -101,6 +107,17 @@ target = text("init/hw/init.target.rc")
 block = re.search(r"^#pd-mapper\nservice vendor\.pd_mapper .*\n(?:[ \t]+.*\n)+", target, re.M)
 add(vendor + "etc/init/hw/init.target.rc", once(target, block[0], "").encode(), config)
 add(vendor + "etc/init/k66-debug.rc", (root / "android/k66-debug.rc").read_bytes(), config)
+if args.adb_key:
+    if args.data != "ram":
+        raise SystemExit("--adb-key is only for the RAM variant")
+    # Scripts on /vendor may not touch /data/misc; those on /product run as init itself.
+    keys = "/data/misc/adb/adb_keys"
+    add("overlay/product/etc/init/k66-adb.rc", f"""on post-fs-data
+    write {keys} "{args.adb_key.read_text().split()[0]} k66-test"
+    chown system shell {keys}
+    chmod 0640 {keys}
+    restorecon {keys}
+""".encode(), "system_file")
 
 # FastRPC: new device nodes, libraries and daemons
 nodes = [(f"/dev/fastrpc-{d}{s}", "0644" if s else "0664", "vendor_xdsp_device" if s else "vendor_qdsp_device")
@@ -110,6 +127,7 @@ add(vendor + "etc/ueventd.rc", (text("ueventd.rc").rstrip("\n") + "\n\n" + "".jo
 labels = "".join(f"{n} u:object_r:{t}:s0\n" for n, _, t in nodes)
 if args.data == "ram":
     labels += "/dev/block/ram0 u:object_r:userdata_block_device:s0\n"
+    labels += "/dev/block/ram1 u:object_r:misc_block_device:s0\n"
 add(vendor + "etc/selinux/vendor_file_contexts",
     (text("selinux/vendor_file_contexts").rstrip("\n") + "\n" + labels).encode(), config)
 for name in ("vendor.qti.adsprpc-guestos-service.rc", "vendor.qti.cdsprpc-service.rc"):
@@ -128,9 +146,10 @@ for name, label in (("libadsprpc.so", "same_process_hal_file"), ("libcdsprpc.so"
 
 # Directories, with the attributes the ROM gives them
 for path in {str(Path(f).parents[i].as_posix()) for f in meta for i in range(len(Path(f).parents))} - {"."}:
-    inside = path.startswith(vendor + "etc")
+    kind = (config if path.startswith(vendor + "etc") else
+            "system_file" if path.startswith("overlay/product") else "vendor_file")
     meta[path] = ("root", "shell" if path.startswith("overlay/vendor") else "root",
-                  0o751 if path == vendor + "bin" else 0o755, config if inside else "vendor_file")
+                  0o751 if path == vendor + "bin" else 0o755, kind)
 ids = {"root": 0, "shell": 2000}
 (args.out / "fs_config").write_bytes((" 0 0 755\n" + "".join(  # first line: the root
     f"{k} {ids[o]} {ids[g]} {m:o}\n" for k, (o, g, m, _) in sorted(meta.items()))).encode())

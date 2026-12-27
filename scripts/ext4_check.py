@@ -2,7 +2,8 @@
 """Compare an ext4 image with the tree, fs_config and file_contexts it was made from.
 
 Usage: ext4_check.py [--label] IMAGE DIR
---label first writes the owners, modes and labels from the two lists into the image.
+--label first writes the owners, modes and labels from the two lists into the image, and
+updates files whose new content still fits their blocks.
 """
 from pathlib import Path
 import re
@@ -69,6 +70,17 @@ def content(ino):
     return bytes(out[:size])
 
 
+def replace(n, body):
+    ino = inode(n)
+    runs = list(extents(ino[40:100]))
+    if len(body) > sum(r[1] for r in runs) * bs:
+        return
+    for logical, length, start in runs:
+        part = body[logical * bs:(logical + length) * bs]
+        img[start * bs:(start + length) * bs] = part.ljust(length * bs, b"\0")
+    struct.pack_into("<I", img, position(n) + 4, len(body))
+
+
 def label(ino):
     areas = []
     extra = 128 + u16(ino, 128)
@@ -111,6 +123,9 @@ if relabel:
     for path, uid, gid, mode in config:
         want = [c for r, c in rules if re.fullmatch(r, "/" + path)][-1]
         set_attributes(found[path][5], int(uid), int(gid), int(mode, 8), want)
+        source = src / "tree" / path
+        if source.is_file() and content(found[path][4]) != source.read_bytes():
+            replace(found[path][5], source.read_bytes())
     image.write_bytes(img)
     walk(2, "")
 errors, seen = [], set()
