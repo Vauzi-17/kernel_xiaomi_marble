@@ -48,7 +48,7 @@ case "${1:?step}" in
     ;;
   dt)
     fetch "$dt" "$DT_REPO" "$DT_COMMIT"
-    # GPU memory bus votes and the 130 Hz panel mode, as on the 5.10 kernel. Stock voltages.
+    # GPU levels, memory bus votes and the 130 Hz panel mode, as on the 5.10 kernel. Stock voltages.
     for p in "$root"/patches/devicetree/*.patch; do git -C "$dt" apply "$p"; done
     mkdir -p "$dtout"
     compile_dts ukee ukee.dtb

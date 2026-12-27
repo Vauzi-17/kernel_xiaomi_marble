@@ -1,0 +1,143 @@
+diff --git a/qcom/ukee.dtsi b/qcom/ukee.dtsi
+index 1c9e90d..f27be44 100644
+--- a/qcom/ukee.dtsi
++++ b/qcom/ukee.dtsi
+@@ -16,7 +16,7 @@
+ };
+ 
+ &msm_gpu {
+-	qcom,initial-pwrlevel = <6>;
++	qcom,initial-pwrlevel = <8>;
+ 
+ 	/delete-property/qcom,gpu-model;
+ 	qcom,gpu-model = "Adreno725v1";
+@@ -35,11 +35,11 @@
+ 
+ 		qcom,gpu-pwrlevel@0 {
+ 			reg = <0>;
+-			qcom,gpu-freq = <580000000>;
+-			qcom,level = <RPMH_REGULATOR_LEVEL_SVS_L0>;
++			qcom,gpu-freq = <591000000>;
++			qcom,level = <RPMH_REGULATOR_LEVEL_SVS_L1>;
+ 
+ 			qcom,bus-freq = <11>;
+-			qcom,bus-min = <7>;
++			qcom,bus-min = <9>;
+ 			qcom,bus-max = <11>;
+ 
+ 			qcom,acd-level = <0x882e5ffd>;
+@@ -48,45 +48,58 @@
+ 
+ 		qcom,gpu-pwrlevel@1 {
+ 			reg = <1>;
++			qcom,gpu-freq = <580000000>;
++			qcom,level = <RPMH_REGULATOR_LEVEL_SVS_L0>;
++
++			qcom,bus-freq = <11>;
++			qcom,bus-min = <9>;
++			qcom,bus-max = <11>;
++
++			qcom,acd-level = <0x882e5ffd>;
++			qcom,cx-level = <RPMH_REGULATOR_LEVEL_SVS_L1>;
++		};
++
++		qcom,gpu-pwrlevel@2 {
++			reg = <2>;
+ 			qcom,gpu-freq = <515000000>;
+ 			qcom,level = <RPMH_REGULATOR_LEVEL_SVS>;
+ 
+-			qcom,bus-freq = <6>;
+-			qcom,bus-min = <6>;
+-			qcom,bus-max = <8>;
++			qcom,bus-freq = <8>;
++			qcom,bus-min = <7>;
++			qcom,bus-max = <10>;
+ 
+ 			qcom,acd-level = <0x882e5ffd>;
+ 			qcom,cx-level = <RPMH_REGULATOR_LEVEL_SVS>;
+ 		};
+ 
+-		qcom,gpu-pwrlevel@2 {
+-			reg = <2>;
++		qcom,gpu-pwrlevel@3 {
++			reg = <3>;
+ 			qcom,gpu-freq = <439000000>;
+ 			qcom,level = <RPMH_REGULATOR_LEVEL_LOW_SVS_L2>;
+ 
+-			qcom,bus-freq = <6>;
++			qcom,bus-freq = <7>;
+ 			qcom,bus-min = <3>;
+-			qcom,bus-max = <8>;
++			qcom,bus-max = <9>;
+ 
+ 			qcom,acd-level = <0xc0285ffd>;
+ 			qcom,cx-level = <RPMH_REGULATOR_LEVEL_SVS>;
+ 		};
+ 
+-		qcom,gpu-pwrlevel@3 {
+-			reg = <3>;
++		qcom,gpu-pwrlevel@4 {
++			reg = <4>;
+ 			qcom,gpu-freq = <364000000>;
+ 			qcom,level = <RPMH_REGULATOR_LEVEL_LOW_SVS_L1>;
+ 
+-			qcom,bus-freq = <3>;
++			qcom,bus-freq = <5>;
+ 			qcom,bus-min = <1>;
+-			qcom,bus-max = <6>;
++			qcom,bus-max = <7>;
+ 
+ 			qcom,acd-level = <0xc0285ffd>;
+ 			qcom,cx-level = <RPMH_REGULATOR_LEVEL_SVS>;
+ 		};
+ 
+-		qcom,gpu-pwrlevel@4 {
+-			reg = <4>;
++		qcom,gpu-pwrlevel@5 {
++			reg = <5>;
+ 			qcom,gpu-freq = <324000000>;
+ 			qcom,level = <RPMH_REGULATOR_LEVEL_LOW_SVS>;
+ 
+@@ -99,8 +112,8 @@
+ 			qcom,cx-level = <RPMH_REGULATOR_LEVEL_LOW_SVS>;
+ 		};
+ 
+-		qcom,gpu-pwrlevel@5 {
+-			reg = <5>;
++		qcom,gpu-pwrlevel@6 {
++			reg = <6>;
+ 			qcom,gpu-freq = <285000000>;
+ 			qcom,level = <RPMH_REGULATOR_LEVEL_LOW_SVS_D1>;
+ 
+@@ -113,8 +126,8 @@
+ 			qcom,cx-level = <RPMH_REGULATOR_LEVEL_LOW_SVS>;
+ 		};
+ 
+-		qcom,gpu-pwrlevel@6 {
+-			reg = <6>;
++		qcom,gpu-pwrlevel@7 {
++			reg = <7>;
+ 			qcom,gpu-freq = <220000000>;
+ 			qcom,level = <RPMH_REGULATOR_LEVEL_MIN_SVS>;
+ 
+@@ -126,6 +139,20 @@
+ 
+ 			qcom,cx-level = <RPMH_REGULATOR_LEVEL_LOW_SVS>;
+ 		};
++
++		qcom,gpu-pwrlevel@8 {
++			reg = <8>;
++			qcom,gpu-freq = <110000000>;
++			qcom,level = <RPMH_REGULATOR_LEVEL_MIN_SVS>;
++
++			qcom,bus-freq = <2>;
++			qcom,bus-min = <1>;
++			qcom,bus-max = <5>;
++
++			qcom,acd-level = <0xc8285ffd>;
++
++			qcom,cx-level = <RPMH_REGULATOR_LEVEL_LOW_SVS>;
++		};
+ 	};
+ };
+ 
