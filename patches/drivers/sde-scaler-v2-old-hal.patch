@@ -1,0 +1,34 @@
+diff --git a/qcom/opensource/display-drivers/msm/sde/sde_crtc.c b/qcom/opensource/display-drivers/msm/sde/sde_crtc.c
+index fe3e7a5..fa5d9f0 100644
+--- a/qcom/opensource/display-drivers/msm/sde/sde_crtc.c
++++ b/qcom/opensource/display-drivers/msm/sde/sde_crtc.c
+@@ -3475,8 +3475,9 @@ static int _sde_crtc_set_dest_scaler(struct sde_crtc *sde_crtc,
+ 			scaler_v2_usr =
+ 			(void __user *)((uintptr_t)ds_cfg_usr->scaler_cfg);
+ 
++			/* Sized for the 5.10 display HAL, see sde_plane.c. */
+ 			if (copy_from_user(&scaler_v2, scaler_v2_usr,
+-					sizeof(scaler_v2))) {
++					offsetof(struct sde_drm_scaler_v2, de_lpf_flags))) {
+ 				SDE_ERROR("%s:scaler: copy from user failed\n",
+ 					sde_crtc->name);
+ 				return -EINVAL;
+diff --git a/qcom/opensource/display-drivers/msm/sde/sde_plane.c b/qcom/opensource/display-drivers/msm/sde/sde_plane.c
+index 90f2e2d..6b84e66 100644
+--- a/qcom/opensource/display-drivers/msm/sde/sde_plane.c
++++ b/qcom/opensource/display-drivers/msm/sde/sde_plane.c
+@@ -4384,7 +4384,13 @@ static inline void _sde_plane_set_scaler_v2(struct sde_plane *psde,
+ 		goto end;
+ 	}
+ 
+-	if (copy_from_user(&scale_v2, usr, sizeof(scale_v2))) {
++	/*
++	 * The 5.10 display HAL ends this struct before de_lpf_flags. Do not read
++	 * past its data; the newer features stay off.
++	 */
++	memset(&scale_v2, 0, sizeof(scale_v2));
++	if (copy_from_user(&scale_v2, usr,
++			offsetof(struct sde_drm_scaler_v2, de_lpf_flags))) {
+ 		SDE_ERROR_PLANE(psde, "failed to copy scale data\n");
+ 		return;
+ 	}

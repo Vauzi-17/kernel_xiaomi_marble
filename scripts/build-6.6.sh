@@ -36,6 +36,8 @@ case "${1:?step}" in
     git -C "$port" apply "$root/patches/porting/own-dtbo.patch"
     # The porting scripts locate their own files through GITHUB_WORKSPACE.
     GITHUB_WORKSPACE="$port" bash "$port/ci/marble-sources.sh"
+    # Our own changes to the vendor modules, on top of the porting patches.
+    for p in "$root"/patches/drivers/*.patch; do git -C "$tree/modules" apply "$p"; done
     ;;
   dt)
     fetch "$dt" "$DT_REPO" "$DT_COMMIT"
