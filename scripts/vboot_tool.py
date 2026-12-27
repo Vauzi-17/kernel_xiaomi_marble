@@ -8,7 +8,7 @@ Usage: vboot_tool.py info IMAGE
        vboot_tool.py unpack IMAGE DIR
        vboot_tool.py build ROM_IMAGE MODULE_DIR UKEE.dtb OUT [--fstab FILE] [--size BYTES]
        vboot_tool.py selftest ROM_IMAGE
-       vboot_tool.py boot ROM_BOOT IMAGE OUT
+       vboot_tool.py boot ROM_BOOT IMAGE OUT [--ramdisk DIR] [--cmdline TEXT]
 """
 import argparse
 from pathlib import Path
@@ -256,8 +256,16 @@ def boot(args):
         raise ValueError("not an arm64 Image")
     start = 4096 + len(pad(rom[4096:4096 + size], 4096))
     ramdisk = rom[start:start + ramdisk_size]
+    if args.ramdisk:
+        files = {}
+        for path in sorted(Path(args.ramdisk).rglob("*")):
+            name = path.relative_to(args.ramdisk).as_posix()
+            files[name] = (0o40755, b"") if path.is_dir() else (0o100755, path.read_bytes())
+        ramdisk = lz4_pack(cpio_write(files))
     head = bytearray(rom[:4096])
-    struct.pack_into("<I", head, 8, len(kernel))
+    struct.pack_into("<2I", head, 8, len(kernel), len(ramdisk))
+    if args.cmdline is not None:
+        struct.pack_into("<1536s", head, 44, args.cmdline.encode())
     struct.pack_into("<I", head, 1580, 0)  # no boot signature
     Path(args.out).write_bytes(bytes(head) + pad(kernel, 4096) + pad(ramdisk, 4096))
     print(f"{args.out}: kernel {len(kernel)} (in memory {struct.unpack_from('<Q', kernel, 16)[0]}), "
@@ -269,7 +277,8 @@ sub = parser.add_subparsers(required=True)
 p = sub.add_parser("info"); p.add_argument("image"); p.set_defaults(run=info)
 p = sub.add_parser("unpack"); p.add_argument("image"); p.add_argument("dir"); p.set_defaults(run=unpack)
 p = sub.add_parser("selftest"); p.add_argument("image"); p.set_defaults(run=selftest)
-p = sub.add_parser("boot"); p.add_argument("rom"); p.add_argument("kernel"); p.add_argument("out"); p.set_defaults(run=boot)
+p = sub.add_parser("boot"); p.add_argument("rom"); p.add_argument("kernel"); p.add_argument("out")
+p.add_argument("--ramdisk"); p.add_argument("--cmdline"); p.set_defaults(run=boot)
 p = sub.add_parser("build")
 for name in ("rom", "modules", "dtb", "out"):
     p.add_argument(name)

@@ -1,0 +1,14 @@
+# Drivers behind the USB port, traced from the ssusb node of the 6.6 device tree.
+# gpi.ko is the 5.10 name of msm_gpi.ko; the missing one is only logged.
+bam_dma.ko
+gpi.ko
+msm_gpi.ko
+i2c-msm-geni.ko
+eud.ko
+repeater.ko
+repeater-i2c-eusb2.ko
+redriver.ko
+phy-msm-snps-eusb2.ko
+phy-msm-snps-hs.ko
+phy-msm-ssusb-qmp.ko
+dwc3-msm.ko
