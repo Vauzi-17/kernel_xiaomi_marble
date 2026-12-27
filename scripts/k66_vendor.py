@@ -7,7 +7,7 @@ ROM's /vendor, so neither of the ROM's own partitions changes.
 Usage: k66_vendor.py ARTIFACTS ROM_ETC DSP_BLOBS OUT --data ram|real
   ROM_ETC    copy of the ROM's /vendor/etc files that are edited here
   DSP_BLOBS  FastRPC libraries and daemons for 6.6 (proprietary, not in this repository)
-Writes OUT/tree, OUT/meta.tsv (path, owner, mode, label) and OUT/fstab.first_stage.
+Writes OUT/tree, OUT/fs_config, OUT/file_contexts and OUT/fstab.first_stage.
 """
 import argparse
 from pathlib import Path
@@ -131,7 +131,11 @@ for path in {str(Path(f).parents[i].as_posix()) for f in meta for i in range(len
     inside = path.startswith(vendor + "etc")
     meta[path] = ("root", "shell" if path.startswith("overlay/vendor") else "root",
                   0o751 if path == vendor + "bin" else 0o755, config if inside else "vendor_file")
-(args.out / "meta.tsv").write_bytes("".join(
-    f"{k}\t{o}:{g}\t{m:o}\t{l}\n" for k, (o, g, m, l) in sorted(meta.items())).encode())
+ids = {"root": 0, "shell": 2000}
+(args.out / "fs_config").write_bytes((" 0 0 755\n" + "".join(  # first line: the root
+    f"{k} {ids[o]} {ids[g]} {m:o}\n" for k, (o, g, m, _) in sorted(meta.items()))).encode())
+(args.out / "file_contexts").write_bytes(("/(.*)? u:object_r:vendor_file:s0\n" + "".join(
+    f"/{re.escape(k)} u:object_r:{l}:s0\n" for k, (_, _, _, l) in sorted(meta.items())
+    if l != "vendor_file")).encode())
 size = sum(f.stat().st_size for f in tree.rglob("*") if f.is_file())
 print(f"{len(modules)} modules, {len(names)} loaded, /data: {args.data}, {size / 1e6:.1f} MB")
