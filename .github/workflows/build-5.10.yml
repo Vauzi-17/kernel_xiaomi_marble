@@ -33,6 +33,11 @@ jobs:
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
+          path: work/clang
+          key: clang-r574158-14054843
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-5.10-${{ hashFiles('sources-5.10.env', 'configs/marble-5.10.config') }}-${{ github.run_id }}
           restore-keys: |
@@ -46,6 +51,7 @@ jobs:
         run: bash scripts/build-5.10.sh config
 
       - name: Build Image
+        id: image
         run: bash scripts/build-5.10.sh image
 
       - name: Build modul
@@ -53,6 +59,13 @@ jobs:
 
       - name: Cek kecocokan dengan modul HP
         run: bash scripts/build-5.10.sh collect
+
+      # Disimpan walau build gagal, supaya percobaan berikutnya tidak mulai dari nol.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always() && steps.image.outcome != 'skipped'
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-5.10-${{ hashFiles('sources-5.10.env', 'configs/marble-5.10.config') }}-${{ github.run_id }}
 
       - name: Ringkasan
         if: always()
