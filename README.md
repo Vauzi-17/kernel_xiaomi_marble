@@ -8,13 +8,15 @@ Personal kernel for the POCO F5 running Lunaris Android 16. Developed in stages 
 | 2 | Assemble boot images from the ROM's own | done |
 | 3 | Rollback drill and persistent kernel logs | done |
 | 4 | First 6.6 boot with a mini ramdisk, no Android and no user data | done: CPUs, storage, USB and panel detection work |
-| 5 | Android 16 on 6.6 | boots with a throwaway `/data` in RAM; not tested with real data |
+| 5 | Android 16 on 6.6 | works with the real encrypted `/data`: Wi-Fi, LTE, sensors, camera |
+| 6 | Root and extras on 6.6 | building: the same KernelSU-Next and SUSFS as on 5.10, ntsync |
 
 **Not ready to install.** Actions only produces a raw `Image`, not a flashable zip, and it is checked against a single ROM build.
 
 ## Layout
 - `sources-5.10.env`, `sources-6.6.env`: pinned source revisions.
 - `configs/marble-5.10.config`: the ROM's `/proc/config.gz`.
+- `configs/ksunext-6.6.config`: root and extra features for 6.6.
 - `abi/vendor-modules-5.10.tsv`: symbols and CRCs required by the ROM's vendor modules.
 - `mini/`: tiny init with a USB serial shell, for first boots without Android.
 - `boot-6.6/`: module load order and blocklist, from the LineageOS sm8450-common device tree.

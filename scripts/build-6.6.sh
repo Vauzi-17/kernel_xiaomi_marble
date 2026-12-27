@@ -3,7 +3,10 @@
 # Usage: build-6.6.sh sources|dt|kernel|modules|verify
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
+set -a
 source "$root/sources-6.6.env"
+MARBLE_FRAGMENT="$root/configs/ksunext-6.6.config"
+set +a
 : "${RUNNER_TEMP:?}" "${VARIANT:?}"
 port="$RUNNER_TEMP/porting"
 tree="$RUNNER_TEMP/marble"
@@ -34,8 +37,11 @@ case "${1:?step}" in
     fetch "$port" "$PORTING_REPO" "$PORTING_COMMIT"
     # The DTBO is built from source here, not downloaded.
     git -C "$port" apply "$root/patches/porting/own-dtbo.patch"
+    # Adds VARIANT=ksunext next to the porting repo's rootless and nova.
+    git -C "$port" apply "$root/patches/porting/ksu-next.patch"
     # The porting scripts locate their own files through GITHUB_WORKSPACE.
     GITHUB_WORKSPACE="$port" bash "$port/ci/marble-sources.sh"
+    for p in "$root"/patches/kernel/*.patch; do git -C "$tree/src" apply "$p"; done
     # Our own changes to the vendor modules, on top of the porting patches.
     for p in "$root"/patches/drivers/*.patch; do git -C "$tree/modules" apply "$p"; done
     ;;

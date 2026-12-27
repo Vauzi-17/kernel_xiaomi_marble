@@ -1,0 +1,102 @@
+diff --git a/ci/marble-build.py b/ci/marble-build.py
+index 708f1fa..8db2f42 100644
+--- a/ci/marble-build.py
++++ b/ci/marble-build.py
+@@ -57,6 +57,8 @@ def build(stage):
+             "LLVM_IAS=1", "LOCALVERSION=", "CC=ccache clang", "LD=ld.lld",
+             "-j" + str(min(6, len(os.sched_getaffinity(0))))]
+     nova = os.environ["VARIANT"] == "nova"
++    ksunext = os.environ["VARIANT"] == "ksunext"
++    root_kernel = nova or ksunext
+     if nova:
+         lock = json.loads((config / "nova-lock.json").read_text())["nova"]
+         base.extend([f"RELEASE_COMMITS={lock['release_commits']}",
+@@ -72,7 +74,7 @@ def build(stage):
+                 "CONFIG_MI_DCVS_ARBI=y", "CONFIG_QCOM_MEMLAT=m",
+                 "CONFIG_QCOM_DCVS=m", "CONFIG_QCOM_PMU_LIB=m",
+                 "CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE=m", "CONFIG_SCHED_WALT=m",
+-                "# CONFIG_LTO_NONE is not set", "CONFIG_KSU=y" if nova else "# CONFIG_KSU is not set",
++                "# CONFIG_LTO_NONE is not set", "CONFIG_KSU=y" if root_kernel else "# CONFIG_KSU is not set",
+                 "CONFIG_LRU_GEN=y", "CONFIG_LRU_GEN_ENABLED=y", "CONFIG_ARM64_HW_AFDBM=y",
+                 "CONFIG_ZRAM=m", "CONFIG_ZRAM_DEF_COMP_LZ4=y", 'CONFIG_ZRAM_DEF_COMP="lz4"',
+                 "CONFIG_ZRAM_WRITEBACK=y", "CONFIG_ZRAM_MEMORY_TRACKING=y",
+@@ -84,6 +86,9 @@ def build(stage):
+     required.add("CONFIG_MARBLE_MILLET=y")
+     required.update({"CONFIG_NETFILTER=y", "CONFIG_IPV6=y", "CONFIG_NETDEVICES=y",
+                      "CONFIG_NF_SOCKET_IPV4=y", "CONFIG_NF_SOCKET_IPV6=y"})
++    if ksunext:
++        required.update(line for line in Path(os.environ["MARBLE_FRAGMENT"]).read_text().splitlines()
++                        if line.startswith("CONFIG_") or line.endswith(" is not set"))
+     if required - actual:
+         raise ValueError(sorted(required - actual))
+     if nova:
+@@ -112,8 +117,8 @@ def build(stage):
+         if susfs_off & actual:
+             raise ValueError(sorted(susfs_off & actual))
+     for line in actual:
+-        if (not nova and line.startswith(("CONFIG_KSU", "CONFIG_KERNELSU", "CONFIG_KPM"))) or (
+-                not nova and line.startswith("CONFIG_") and "SUSFS" in line) or line.startswith(
++        if (not root_kernel and line.startswith(("CONFIG_KSU", "CONFIG_KERNELSU", "CONFIG_KPM"))) or (
++                not root_kernel and line.startswith("CONFIG_") and "SUSFS" in line) or line.startswith(
+                 "CONFIG_ARCH_HAS_NONLEAF_PMD_YOUNG="):
+             raise ValueError(f"Unexpected root or MGLRU setting: {line}")
+     if "CONFIG_QCOM_HYP_CORE_CTL=y" not in actual:
+diff --git a/ci/marble-sources.sh b/ci/marble-sources.sh
+index 5a0791c..cd906c5 100644
+--- a/ci/marble-sources.sh
++++ b/ci/marble-sources.sh
+@@ -64,6 +64,24 @@ nova)
+     git -C src apply "$repo/$(nova_lock susfs patch)"
+     test -f src/fs/susfs.c
+     ;;
++ksunext)
++    # The KernelSU-Next commit of the 5.10 kernel. Its Kbuild derives the version from
++    # the history and the branch name, so this cannot be a shallow fetch.
++    git clone -q --filter=blob:none --no-checkout "$KSU_REPO" src/KernelSU-Next
++    git -C src/KernelSU-Next cat-file -e "$KSU_COMMIT" 2>/dev/null ||
++        git -C src/KernelSU-Next fetch -q origin "$KSU_COMMIT"
++    git -C src/KernelSU-Next checkout -q -B dev-susfs "$KSU_COMMIT"
++    base=$(git -C src/KernelSU-Next merge-base HEAD refs/remotes/origin/dev)
++    test $((30000 + $(git -C src/KernelSU-Next rev-list --count "$base"))) = "$KSU_VERSION"
++    test -d src/drivers/kernelsu && test ! -L src/drivers/kernelsu
++    mv src/drivers/kernelsu "$root/unused-kernelsu"
++    ln -s ../KernelSU-Next/kernel src/drivers/kernelsu
++    test src/drivers/kernelsu/Kbuild -ef src/KernelSU-Next/kernel/Kbuild
++    echo "$(nova_lock susfs patch_sha256)  $repo/$(nova_lock susfs patch)" |
++        sha256sum --quiet -c -
++    git -C src apply "$repo/$(nova_lock susfs patch)"
++    grep -qx "#define SUSFS_VERSION \"$SUSFS_VERSION\"" src/include/linux/susfs.h
++    ;;
+ rootless) ;;
+ *) exit 2 ;;
+ esac
+@@ -74,7 +92,10 @@ git -C src apply "$repo/patches/kernel/marble-minet.patch"
+ cp "$repo/net/"{marble_flow.h,marble_minet.c,marble_miwill.c} src/net/
+ cp "$repo/config/kernels/abi_symbollist.raw" src/
+ mkdir out
+-fragments=("$repo/config/kernels/$VARIANT.config" "$repo/config/kernels/marble66-thin.fragment")
++fragments=("$repo/config/kernels/${VARIANT/ksunext/rootless}.config" "$repo/config/kernels/marble66-thin.fragment")
++if [ "$VARIANT" = ksunext ]; then
++    fragments+=("$MARBLE_FRAGMENT")
++fi
+ if [ "$VARIANT" = nova ]; then
+     fragments+=("$repo/config/kernels/nova-full.fragment")
+ fi
+diff --git a/ci/marble-verify.py b/ci/marble-verify.py
+index 38d4930..0a28ab7 100644
+--- a/ci/marble-verify.py
++++ b/ci/marble-verify.py
+@@ -46,6 +46,13 @@ if os.environ["VARIANT"] == "nova":
+     missing = sorted(name for name in wanted if not has(name))
+     if missing:
+         raise ValueError(f"Missing Nova symbols: {missing}")
++elif os.environ["VARIANT"] == "ksunext":
++    # Hidden from /proc/kallsyms, so only the ELF map can prove them.
++    with (out / "System.map").open() as symbols:
++        present = {fields[-1].split(".llvm.")[0] for line in symbols if (fields := line.split())}
++    missing = {"ksu_handle_setresuid", "ksu_handle_sys_reboot", "susfs_init", "ntsync_misc"} - present
++    if missing:
++        raise ValueError(f"Missing root symbols: {sorted(missing)}")
+ else:
+     if b"v3.0.0-5a3ec414@builtin-new" in image.read_bytes():
+         raise ValueError("Unexpected Nova version in rootless Image")
