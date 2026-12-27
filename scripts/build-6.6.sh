@@ -39,6 +39,7 @@ case "${1:?step}" in
     git -C "$port" apply "$root/patches/porting/own-dtbo.patch"
     # Adds VARIANT=ksunext next to the porting repo's rootless and nova.
     git -C "$port" apply "$root/patches/porting/ksu-next.patch"
+    git -C "$port" apply "$root/patches/porting/kernel-name.patch"
     # The porting scripts locate their own files through GITHUB_WORKSPACE.
     GITHUB_WORKSPACE="$port" bash "$port/ci/marble-sources.sh"
     for p in "$root"/patches/kernel/*.patch; do git -C "$tree/src" apply "$p"; done
@@ -47,6 +48,8 @@ case "${1:?step}" in
     ;;
   dt)
     fetch "$dt" "$DT_REPO" "$DT_COMMIT"
+    # GPU memory bus votes and the 130 Hz panel mode, as on the 5.10 kernel. Stock voltages.
+    for p in "$root"/patches/devicetree/*.patch; do git -C "$dt" apply "$p"; done
     mkdir -p "$dtout"
     compile_dts ukee ukee.dtb
     compile_dts marble-sm7475-pm8008-overlay marble.dtbo

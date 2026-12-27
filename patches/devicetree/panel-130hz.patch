@@ -1,0 +1,19 @@
+diff --git a/qcom/display/display/dsi-panel-m16t-36-02-0a-dsc-vid.dtsi b/qcom/display/display/dsi-panel-m16t-36-02-0a-dsc-vid.dtsi
+index 678ed6e..31cb43b 100644
+--- a/qcom/display/display/dsi-panel-m16t-36-02-0a-dsc-vid.dtsi
++++ b/qcom/display/display/dsi-panel-m16t-36-02-0a-dsc-vid.dtsi
+@@ -40,12 +40,12 @@
+ 		qcom,mdss-dsi-pan-enable-dynamic-fps;
+ 		qcom,mdss-dsi-pan-fps-update =
+ 			"dfps_immediate_porch_mode_vfp";
+-		qcom,dsi-supported-dfps-list = <60 120 90>;
++		qcom,dsi-supported-dfps-list = <60 120 130>;
+ 
+ 		qcom,mdss-dsi-display-timings {
+ 			timing@0{
+ 				qcom,mdss-dsi-video-mode;
+-				qcom,mdss-dsi-panel-framerate = <120>;
++				qcom,mdss-dsi-panel-framerate = <130>;
+ 				qcom,mdss-dsi-panel-width = <1080>;
+ 				qcom,mdss-dsi-panel-height = <2400>;
+ 				qcom,mdss-dsi-h-front-porch = <48>;

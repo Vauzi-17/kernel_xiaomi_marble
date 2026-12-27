@@ -1,0 +1,50 @@
+diff --git a/qcom/ukee.dtsi b/qcom/ukee.dtsi
+index 1c9e90d..beb381a 100644
+--- a/qcom/ukee.dtsi
++++ b/qcom/ukee.dtsi
+@@ -39,7 +39,7 @@
+ 			qcom,level = <RPMH_REGULATOR_LEVEL_SVS_L0>;
+ 
+ 			qcom,bus-freq = <11>;
+-			qcom,bus-min = <7>;
++			qcom,bus-min = <9>;
+ 			qcom,bus-max = <11>;
+ 
+ 			qcom,acd-level = <0x882e5ffd>;
+@@ -51,9 +51,9 @@
+ 			qcom,gpu-freq = <515000000>;
+ 			qcom,level = <RPMH_REGULATOR_LEVEL_SVS>;
+ 
+-			qcom,bus-freq = <6>;
+-			qcom,bus-min = <6>;
+-			qcom,bus-max = <8>;
++			qcom,bus-freq = <8>;
++			qcom,bus-min = <7>;
++			qcom,bus-max = <10>;
+ 
+ 			qcom,acd-level = <0x882e5ffd>;
+ 			qcom,cx-level = <RPMH_REGULATOR_LEVEL_SVS>;
+@@ -64,9 +64,9 @@
+ 			qcom,gpu-freq = <439000000>;
+ 			qcom,level = <RPMH_REGULATOR_LEVEL_LOW_SVS_L2>;
+ 
+-			qcom,bus-freq = <6>;
++			qcom,bus-freq = <7>;
+ 			qcom,bus-min = <3>;
+-			qcom,bus-max = <8>;
++			qcom,bus-max = <9>;
+ 
+ 			qcom,acd-level = <0xc0285ffd>;
+ 			qcom,cx-level = <RPMH_REGULATOR_LEVEL_SVS>;
+@@ -77,9 +77,9 @@
+ 			qcom,gpu-freq = <364000000>;
+ 			qcom,level = <RPMH_REGULATOR_LEVEL_LOW_SVS_L1>;
+ 
+-			qcom,bus-freq = <3>;
++			qcom,bus-freq = <5>;
+ 			qcom,bus-min = <1>;
+-			qcom,bus-max = <6>;
++			qcom,bus-max = <7>;
+ 
+ 			qcom,acd-level = <0xc0285ffd>;
+ 			qcom,cx-level = <RPMH_REGULATOR_LEVEL_SVS>;
