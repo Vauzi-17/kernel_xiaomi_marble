@@ -15,7 +15,8 @@ Personal kernel for the POCO F5 running Lunaris Android 16. Developed in stages 
 - `sources-5.10.env`, `sources-6.6.env`: pinned source revisions.
 - `configs/marble-5.10.config`: the ROM's `/proc/config.gz`.
 - `abi/vendor-modules-5.10.tsv`: symbols and CRCs required by the ROM's vendor modules.
-- `scripts/`: source fetching, building and checks.
+- `boot-6.6/`: module load order and blocklist, from the LineageOS sm8450-common device tree.
+- `scripts/`: source fetching, building, checks, and image assembly (`vboot_tool.py`).
 
 The build fails if the config differs from the ROM, or if any symbol would make the kernel reject a vendor module.
 
