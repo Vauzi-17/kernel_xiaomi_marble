@@ -4,10 +4,11 @@ Personal kernel for the POCO F5 running Lunaris Android 16. Developed in stages 
 
 | Stage | Goal | Status |
 | --- | --- | --- |
-| 1 | Rebuild 5.10.276 to match the ROM kernel | builds and boots (temporary boot test) |
-| 2 | Build a 6.6 kernel, its modules and device tree | builds, not booted yet |
-| 3 | Adapt 6.6 to the Android 16 vendor | not started |
-| 4 | First 6.6 boot without touching user data | not started |
+| 1 | Build 5.10.276 and 6.6 kernels, modules and device tree | done |
+| 2 | Assemble boot images from the ROM's own | done |
+| 3 | Rollback drill and persistent kernel logs | done |
+| 4 | First 6.6 boot with a mini ramdisk, no Android and no user data | done: CPUs, storage, USB and panel detection work |
+| 5 | Android 16 on 6.6 | not started |
 
 **Not ready to install.** Actions only produces a raw `Image`, not a flashable zip, and it is checked against a single ROM build.
 

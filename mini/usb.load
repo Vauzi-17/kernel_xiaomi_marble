@@ -3,6 +3,7 @@
 bam_dma.ko
 gpi.ko
 msm_gpi.ko
+pinctrl-spmi-gpio.ko
 i2c-msm-geni.ko
 eud.ko
 repeater.ko

@@ -125,10 +125,34 @@ static int insert(const char *path, const char *params)
 	return ret;
 }
 
-static const char *params_for(const char *name)
+/*
+ * Options for a module: "module.option" words from the kernel command line, as Android's
+ * init does (the bootloader names the display panel this way), then our own, which win.
+ */
+static const char *params_for(const char *name, const char *own)
 {
+	static char out[4096];
+	char *cmdline = slurp("/proc/cmdline"), *save, *t, *dot, have[64];
+	size_t n = 0;
+
+	out[0] = 0;
+	for (t = cmdline ? strtok_r(cmdline, " \n", &save) : NULL; t; t = strtok_r(NULL, " \n", &save)) {
+		dot = strchr(t, '.');
+		if (!dot || strcspn(t, "=") < (size_t)(dot - t))
+			continue;
+		*dot = 0;
+		key(have, t);
+		if (!strcmp(have, name) && n + strlen(dot + 1) + 2 < sizeof(out))
+			n += sprintf(out + n, "%s ", dot + 1);
+	}
+	free(cmdline);
 	/* A crash must restart the phone, not park it in the memory dump mode. */
-	return strcmp(name, "qcom_dload_mode") ? "" : "download_mode=0";
+	if (!strcmp(name, "qcom_dload_mode"))
+		own = "download_mode=0";
+	snprintf(out + n, sizeof(out) - n, "%s", own);
+	if (out[0])
+		say("module %s options: %s", name, out);
+	return out;
 }
 
 /* Load one module after its dependencies; modules.dep lists the deepest one last. */
@@ -158,7 +182,7 @@ static void load(const char *module)
 			tok[n++] = t;
 		while (n--) {
 			key(have, tok[n]);
-			insert(tok[n], params_for(have));
+			insert(tok[n], params_for(have, ""));
 		}
 		return;
 	}
@@ -233,8 +257,9 @@ static void start_oops_log(void)
 	}
 	load("mtd");
 	snprintf(arg, sizeof(arg), "block2mtd=%s,2097152", oops_node);
-	insert("/extra/block2mtd.ko", arg);
-	insert("/extra/mtdoops.ko", "mtddev=0 record_size=2097152 dump_oops=1 fingerprint=marble-mini");
+	insert("/extra/block2mtd.ko", params_for("block2mtd", arg));
+	insert("/extra/mtdoops.ko", params_for("mtdoops",
+		"mtddev=0 record_size=2097152 dump_oops=1 fingerprint=marble-mini"));
 	say("log partition %s", oops_node);
 }
 
