@@ -63,7 +63,7 @@ case "${1:?step}" in
       python3 -I "$root/scripts/kmi_report.py" "$RUNNER_TEMP/kmi.json"
       python3 -I "$root/scripts/check_66.py" "$tree/artifacts"
     } | tee "$tree/artifacts/report.txt"
-    (cd "$tree/artifacts" && sha256sum ukee.dtb marble.dtbo marble-merged.dtb report.txt >> SHA256SUMS)
+    (cd "$tree/artifacts" && sha256sum ukee.dtb marble.dtbo marble-merged.dtb report.txt | sed "s/  / /" >> SHA256SUMS)
     ;;
   *) echo "unknown step: $1" >&2; exit 2 ;;
 esac
