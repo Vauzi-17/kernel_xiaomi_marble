@@ -1,34 +1,37 @@
-# Kernel marble (POCO F5 / Redmi Note 12 Turbo, SM7475)
+# marble kernel (POCO F5 / Redmi Note 12 Turbo, SM7475)
 
-Kernel pribadi untuk POCO F5 dengan ROM Lunaris Android 16. Dikerjakan bertahap dan di-build di GitHub Actions.
+Personal kernel for the POCO F5 running Lunaris Android 16. Developed in stages and built with GitHub Actions.
 
-| Tahap | Isi | Status |
+| Stage | Goal | Status |
 | --- | --- | --- |
-| 1 | Build ulang 5.10.276 yang setara dengan kernel ROM | dikerjakan |
-| 2 | Kernel 6.6 dan modulnya di-build | belum |
-| 3 | Penyesuaian 6.6 dengan vendor Android 16 | belum |
-| 4 | Boot pertama 6.6 tanpa menyentuh data | belum |
+| 1 | Rebuild 5.10.276 to match the ROM kernel | builds, not booted yet |
+| 2 | Build a 6.6 kernel and its modules | not started |
+| 3 | Adapt 6.6 to the Android 16 vendor | not started |
+| 4 | First 6.6 boot without touching user data | not started |
 
-**Belum untuk dipasang.** Hasil Actions hanya `Image`, bukan zip siap flash, dan dicocokkan dengan satu ROM saja.
+**Not ready to install.** Actions only produces a raw `Image`, not a flashable zip, and it is checked against a single ROM build.
 
-## Isi repo
-- `sources-5.10.env`: commit kernel, KernelSU-Next, dan clang yang dikunci.
-- `configs/marble-5.10.config`: isi `/proc/config.gz` dari ROM.
-- `abi/vendor-modules-5.10.tsv`: simbol dan CRC yang diminta modul vendor ROM.
-- `scripts/`: ambil sumber, build, dan pemeriksaan.
+## Layout
+- `sources-5.10.env`: pinned kernel, KernelSU-Next and clang revisions.
+- `configs/marble-5.10.config`: the ROM's `/proc/config.gz`.
+- `abi/vendor-modules-5.10.tsv`: symbols and CRCs required by the ROM's vendor modules.
+- `scripts/`: source fetching, building and checks.
 
-Build gagal kalau config berbeda dari ROM, atau kalau ada simbol yang membuat modul vendor ditolak kernel.
+The build fails if the config differs from the ROM, or if any symbol would make the kernel reject a vendor module.
 
-## Build
-Actions > **Build 5.10** > Run workflow. Di Linux:
+## Building
+Go to Actions > **Build 5.10** > Run workflow, or on Linux:
 
 ```sh
 bash scripts/sources-5.10.sh
 for s in config image modules collect; do bash scripts/build-5.10.sh $s; done
 ```
 
-## Sumber
+## Commit messages
+[Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `ci:`, `docs:`, `refactor:`, `chore:`.
+
+## Sources
 - Kernel: [marble-indonesia/kernel_xiaomi_sm8450](https://github.com/marble-indonesia/kernel_xiaomi_sm8450)
 - Root: [KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next)
 
-Kernel Linux berlisensi GPL-2.0.
+The Linux kernel is licensed under GPL-2.0.
