@@ -151,7 +151,16 @@ for name, label in (("libadsprpc.so", "same_process_hal_file"), ("libcdsprpc.so"
                     ("vendor.qti.hardware.dsp-V1-ndk.so", "same_process_hal_file"),
                     ("libadsp_default_listener.so", "vendor_file"), ("libcdsp_default_listener.so", "vendor_file"),
                     ("libssc_default_listener.so", "vendor_file")):
-    add(vendor + "lib64/" + name, (args.dsp / "lib64" / name).read_bytes(), label)
+    data = (args.dsp / "lib64" / name).read_bytes()
+    if name == "libcdsprpc.so":
+        # Asking for an unsigned session while a signed one is open: 5.10 libraries refuse with
+        # 14, which the ROM's libSnpeHtpV69Stub takes as "already set". The new library says 5,
+        # and the camera provider crashes. str w20, [sp]; mov w21, #5 -> #14; bl; b
+        old = bytes.fromhex("f40300b9b50080523fb00094c1ffff17")
+        if data.count(old) != 1:
+            raise SystemExit("libcdsprpc.so: unknown version")
+        data = data.replace(old, old[:4] + bytes.fromhex("d5018052") + old[8:])
+    add(vendor + "lib64/" + name, data, label)
 
 # Directories, with the attributes the ROM gives them
 for path in {str(Path(f).parents[i].as_posix()) for f in meta for i in range(len(Path(f).parents))} - {"."}:
