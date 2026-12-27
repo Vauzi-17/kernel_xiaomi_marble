@@ -8,7 +8,7 @@ Usage: vboot_tool.py info IMAGE
        vboot_tool.py unpack IMAGE DIR
        vboot_tool.py build ROM_IMAGE MODULE_DIR UKEE.dtb OUT [--fstab FILE] [--size BYTES]
        vboot_tool.py selftest ROM_IMAGE
-       vboot_tool.py boot ROM_BOOT IMAGE OUT [--ramdisk DIR] [--cmdline TEXT]
+       vboot_tool.py boot ROM_BOOT IMAGE OUT [--ramdisk DIR | --add DIR] [--cmdline TEXT]
 """
 import argparse
 from pathlib import Path
@@ -262,6 +262,11 @@ def boot(args):
             name = path.relative_to(args.ramdisk).as_posix()
             files[name] = (0o40755, b"") if path.is_dir() else (0o100755, path.read_bytes())
         ramdisk = lz4_pack(cpio_write(files))
+    if args.add:
+        files = cpio_read(lz4_unpack(ramdisk))
+        for path in Path(args.add).iterdir():
+            files[path.name] = (0o100644, path.read_bytes())
+        ramdisk = lz4_pack(cpio_write(files))
     head = bytearray(rom[:4096])
     struct.pack_into("<2I", head, 8, len(kernel), len(ramdisk))
     if args.cmdline is not None:
@@ -272,18 +277,19 @@ def boot(args):
           f"ramdisk {len(ramdisk)}, os field {struct.unpack_from('<I', head, 16)[0]:#x}")
 
 
-parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-sub = parser.add_subparsers(required=True)
-p = sub.add_parser("info"); p.add_argument("image"); p.set_defaults(run=info)
-p = sub.add_parser("unpack"); p.add_argument("image"); p.add_argument("dir"); p.set_defaults(run=unpack)
-p = sub.add_parser("selftest"); p.add_argument("image"); p.set_defaults(run=selftest)
-p = sub.add_parser("boot"); p.add_argument("rom"); p.add_argument("kernel"); p.add_argument("out")
-p.add_argument("--ramdisk"); p.add_argument("--cmdline"); p.set_defaults(run=boot)
-p = sub.add_parser("build")
-for name in ("rom", "modules", "dtb", "out"):
-    p.add_argument(name)
-p.add_argument("--fstab")
-p.add_argument("--size", type=int, default=100663296)
-p.set_defaults(run=build)
-args = parser.parse_args()
-args.run(args)
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(required=True)
+    p = sub.add_parser("info"); p.add_argument("image"); p.set_defaults(run=info)
+    p = sub.add_parser("unpack"); p.add_argument("image"); p.add_argument("dir"); p.set_defaults(run=unpack)
+    p = sub.add_parser("selftest"); p.add_argument("image"); p.set_defaults(run=selftest)
+    p = sub.add_parser("boot"); p.add_argument("rom"); p.add_argument("kernel"); p.add_argument("out")
+    p.add_argument("--ramdisk"); p.add_argument("--add"); p.add_argument("--cmdline"); p.set_defaults(run=boot)
+    p = sub.add_parser("build")
+    for name in ("rom", "modules", "dtb", "out"):
+        p.add_argument(name)
+    p.add_argument("--fstab")
+    p.add_argument("--size", type=int, default=100663296)
+    p.set_defaults(run=build)
+    args = parser.parse_args()
+    args.run(args)

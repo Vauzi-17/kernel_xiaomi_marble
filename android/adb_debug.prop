@@ -1,0 +1,5 @@
+# Read by init only when the boot ramdisk has /force_debuggable and the bootloader is unlocked.
+ro.adb.secure=0
+ro.debuggable=1
+ro.force.debuggable=1
+persist.sys.usb.config=adb

@@ -1,0 +1,8 @@
+# Test boots of kernel 6.6 only.
+on early-init
+    write /proc/sys/kernel/panic 5
+    write /proc/sys/kernel/panic_on_oops 1
+
+# USB role normally comes from the ADSP. Keep adb reachable when the ADSP does not start.
+on boot
+    write /sys/bus/platform/devices/a600000.ssusb/mode peripheral
