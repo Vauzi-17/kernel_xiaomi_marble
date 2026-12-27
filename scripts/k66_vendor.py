@@ -54,7 +54,11 @@ def once(body, old, new):
 modules = {f.name: f.read_bytes() for f in args.artifacts.rglob("*.ko")}
 dep, alias, soft = vboot["module_index"](modules)
 names = [x for x in (root / "boot-6.6/modules.load").read_text().split("\n") if x and x[0] != "#"]
-names += ["zram.ko", "block2mtd.ko"]  # GKI modules that LineageOS keeps in system_dlkm
+# GKI modules that LineageOS keeps in system_dlkm. All but the first two are built into the
+# 5.10 kernel, and netmgrd (mobile data) does not start without tipc.
+names += [x + ".ko" for x in """zram block2mtd tipc rfkill
+    slhc ppp_generic bsd_comp ppp_deflate ppp_mppe pppox pptp l2tp_core l2tp_ppp
+    mii usbnet cdc_ether cdc_eem cdc_ncm aqc111 r8152 rtl8150 cdc-acm""".split()]
 absent = [x for x in names if Path(x).name not in modules]
 if absent:
     raise SystemExit(f"not built: {absent}")
@@ -81,15 +85,20 @@ def fstab(body):
             lines.append(line.replace("/dev/block/by-name/metadata", METADATA))
         elif args.data == "ram" and mount == "/data":
             lines.append("/dev/block/ram0 /data ext4 noatime,nosuid,nodev latemount,wait,check,formattable")
-        elif args.data == "ram" and mount == "/misc":
+        elif mount == "/misc":
             # The boot control HAL needs one, and vold waits for that HAL. A copy in RAM also
             # means that nothing can ask the bootloader for recovery during a test.
             lines.append(line.replace("/dev/block/bootdevice/by-name/misc", "/dev/block/ram1"))
         else:
             lines.append(line)
     result = "\n".join(lines)
+    if args.data == "real":
+        # A kernel that cannot read a partition must fail, never format it.
+        result = result.replace(",formattable", "")
     if args.data == "ram" and re.search(r"by-name/(userdata|metadata|misc)\b", result):
         raise SystemExit("the RAM variant still refers to userdata, metadata or misc")
+    if args.data == "real" and ("formattable" in result or "by-name/misc" in result):
+        raise SystemExit("the test must not be able to format /data or request recovery")
     if args.data == "real" and (result.count("by-name/userdata"), result.count("by-name/metadata ")) != (1, 1):
         raise SystemExit("real /data must come with the real /metadata")
     return result
@@ -127,7 +136,7 @@ add(vendor + "etc/ueventd.rc", (text("ueventd.rc").rstrip("\n") + "\n\n" + "".jo
 labels = "".join(f"{n} u:object_r:{t}:s0\n" for n, _, t in nodes)
 if args.data == "ram":
     labels += "/dev/block/ram0 u:object_r:userdata_block_device:s0\n"
-    labels += "/dev/block/ram1 u:object_r:misc_block_device:s0\n"
+labels += "/dev/block/ram1 u:object_r:misc_block_device:s0\n"
 add(vendor + "etc/selinux/vendor_file_contexts",
     (text("selinux/vendor_file_contexts").rstrip("\n") + "\n" + labels).encode(), config)
 for name in ("vendor.qti.adsprpc-guestos-service.rc", "vendor.qti.cdsprpc-service.rc"):
