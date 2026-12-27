@@ -109,12 +109,14 @@ jobs:
           retention-days: 30
 
       # certs/signing_key.pem stays on the runner; only the public certificate is uploaded.
+      # Kept even when a check fails, so a long build is never lost.
       - name: Upload kernel
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: marble-6.6-${{ github.sha }}
           include-hidden-files: true
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 30
           compression-level: 0
           path: |

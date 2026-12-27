@@ -56,9 +56,13 @@ case "${1:?step}" in
     ;;
   verify)
     python3 -u "$port/ci/marble-verify.py"
-    (cd "$port" && python3 -B ci/marble_kmi.py "$tree/artifacts" --out "$RUNNER_TEMP/kmi.json")
     cp "$dtout"/{ukee.dtb,marble.dtbo,marble-merged.dtb} "$tree/artifacts/"
-    python3 -I "$root/scripts/check_66.py" "$tree/artifacts" | tee "$tree/artifacts/report.txt"
+    # Exits non-zero whenever our own DTBO differs from its reference; kmi_report.py decides.
+    (cd "$port" && python3 -B ci/marble_kmi.py "$tree/artifacts" --out "$RUNNER_TEMP/kmi.json") || true
+    {
+      python3 -I "$root/scripts/kmi_report.py" "$RUNNER_TEMP/kmi.json"
+      python3 -I "$root/scripts/check_66.py" "$tree/artifacts"
+    } | tee "$tree/artifacts/report.txt"
     (cd "$tree/artifacts" && sha256sum ukee.dtb marble.dtbo marble-merged.dtb report.txt >> SHA256SUMS)
     ;;
   *) echo "unknown step: $1" >&2; exit 2 ;;
