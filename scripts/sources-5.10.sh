@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ambil kernel, KernelSU-Next, dan clang sesuai sources-5.10.env.
+# Fetch the kernel, KernelSU-Next and clang pinned in sources-5.10.env.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 source "$root/sources-5.10.env"
@@ -15,7 +15,7 @@ get_clang() {
   curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors "$CLANG_URL" -o "$work/clang.tar.gz"
   tar -xzf "$work/clang.tar.gz" -C "$work/clang"
   rm "$work/clang.tar.gz"
-  echo "clang selesai: ${SECONDS}s"
+  echo "clang ready: ${SECONDS}s"
 }
 
 get_linux() {
@@ -24,18 +24,18 @@ get_linux() {
   git init -q "$linux"
   git -C "$linux" fetch -q --depth=1 --no-tags "$KERNEL_REPO" "$KERNEL_COMMIT"
   git -C "$linux" checkout -q --detach FETCH_HEAD
-  echo "kernel selesai: ${SECONDS}s"
+  echo "kernel ready: ${SECONDS}s"
 }
 
-# Repo kernel menunjuk KernelSU-Next tanpa .gitmodules, jadi di-clone sendiri.
-# Riwayat commit wajib lengkap: nomor versi KernelSU dihitung dari jumlahnya.
+# The kernel repo links KernelSU-Next without a .gitmodules file, so clone it here.
+# Full commit history is required: the KernelSU version is derived from its length.
 get_ksu() {
   set -e
   [ ! -d "$ksu/.git" ] && [ ! -d "$linux/KernelSU-Next/.git" ] || return 0
   git clone -q --filter=blob:none --no-checkout "$KSU_REPO" "$ksu"
   git -C "$ksu" cat-file -e "$KSU_COMMIT" 2>/dev/null || git -C "$ksu" fetch -q origin "$KSU_COMMIT"
   git -C "$ksu" checkout -q -B dev-susfs "$KSU_COMMIT"
-  echo "KernelSU-Next selesai: ${SECONDS}s"
+  echo "KernelSU-Next ready: ${SECONDS}s"
 }
 
 pids=()
@@ -52,12 +52,12 @@ fi
 ksu="$linux/KernelSU-Next"
 
 "$work/clang/bin/clang" --version | sed -n 1p | grep -F "($CLANG_BUILD" ||
-  { echo "clang bukan build $CLANG_BUILD" >&2; exit 1; }
+  { echo "clang is not build $CLANG_BUILD" >&2; exit 1; }
 test "$(git -C "$linux" rev-parse HEAD)" = "$KERNEL_COMMIT"
 test "$(git -C "$linux" ls-tree HEAD KernelSU-Next | awk '{print $3}')" = "$KSU_COMMIT"
 test "$(git -C "$ksu" rev-parse HEAD)" = "$KSU_COMMIT"
 test -f "$linux/drivers/kernelsu/Kconfig"
 base=$(git -C "$ksu" merge-base HEAD refs/remotes/origin/dev)
 got=$((30000 + $(git -C "$ksu" rev-list --count "$base")))
-echo "KernelSU-Next $got (di HP: $KSU_VERSION)"
-[ "$got" = "$KSU_VERSION" ] || echo "::warning::versi KernelSU $got, di HP $KSU_VERSION"
+echo "KernelSU-Next $got (phone: $KSU_VERSION)"
+[ "$got" = "$KSU_VERSION" ] || echo "::warning::KernelSU version is $got, phone has $KSU_VERSION"

@@ -24,7 +24,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Siapkan runner
+      - name: Prepare runner
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           sudo apt-get update -qq
@@ -44,37 +44,37 @@ jobs:
             ccache-5.10-${{ hashFiles('sources-5.10.env', 'configs/marble-5.10.config') }}-
             ccache-5.10-
 
-      - name: Ambil sumber
+      - name: Fetch sources
         run: bash scripts/sources-5.10.sh
 
-      - name: Config sama dengan HP
+      - name: Check config against the phone
         run: bash scripts/build-5.10.sh config
 
       - name: Build Image
         id: image
         run: bash scripts/build-5.10.sh image
 
-      - name: Build modul
+      - name: Build modules
         run: bash scripts/build-5.10.sh modules
 
-      - name: Cek kecocokan dengan modul HP
+      - name: Check ABI against the phone modules
         run: bash scripts/build-5.10.sh collect
 
-      # Disimpan walau build gagal, supaya percobaan berikutnya tidak mulai dari nol.
+      # Saved even when the build fails, so the next attempt does not start from scratch.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: always() && steps.image.outcome != 'skipped'
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-5.10-${{ hashFiles('sources-5.10.env', 'configs/marble-5.10.config') }}-${{ github.run_id }}
 
-      - name: Ringkasan
+      - name: Summary
         if: always()
         run: |
           ccache -s || true
           df -h "$GITHUB_WORKSPACE"
           {
             echo '```'
-            cat "$WORK/dist/version.txt" "$WORK/dist/SHA256SUMS" 2>/dev/null || echo "build belum selesai"
+            cat "$WORK/dist/version.txt" "$WORK/dist/SHA256SUMS" 2>/dev/null || echo "build did not finish"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

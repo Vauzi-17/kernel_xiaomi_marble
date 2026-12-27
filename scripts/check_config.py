@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Gagal kalau .config hasil olddefconfig berbeda dari config acuan."""
+"""Fail if the .config produced by olddefconfig differs from the reference config."""
 import re
 import sys
 
-# Tergantung mesin build, bukan kernel: hanya dipakai samples/, tes header UAPI,
-# dan bpfilter, yang semuanya mati di config acuan.
+# Depends on the build host, not the kernel: only used by samples/, the UAPI header
+# test and bpfilter, all of which are disabled in the reference config.
 HOST_ONLY = {"CONFIG_CC_CAN_LINK", "CONFIG_CC_CAN_LINK_STATIC"}
 
 
@@ -21,6 +21,6 @@ def parse(path):
 want, got = parse(sys.argv[1]), parse(sys.argv[2])
 bad = [k for k in sorted((want.keys() | got.keys()) - HOST_ONLY) if want.get(k, "n") != got.get(k, "n")]
 for key in bad:
-    print(f"{key}: acuan {want.get(key, 'tidak ada')}, hasil {got.get(key, 'tidak ada')}")
-print(f"{len(want)} opsi acuan, {len(bad)} berbeda")
+    print(f"{key}: reference {want.get(key, 'absent')}, got {got.get(key, 'absent')}")
+print(f"{len(want)} reference options, {len(bad)} differ")
 sys.exit(1 if bad else 0)

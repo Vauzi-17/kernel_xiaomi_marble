@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Buat daftar simbol dan CRC yang diminta kumpulan .ko dari kernel (bukan dari sesama modul).
+"""List the symbols and CRCs a set of .ko files needs from the kernel (not from each other).
 
-Pemakaian: extract_abi.py FOLDER_KO > abi/vendor-modules-5.10.tsv
+Usage: extract_abi.py KO_DIR > abi/vendor-modules-5.10.tsv
 """
 import pathlib
 import struct
@@ -39,15 +39,15 @@ for path in files:
                     provided.add(sym[len("__ksymtab_"):])
 
 rows = 0
-print("# simbol\tcrc\tjumlah modul pemakai")
+print("# symbol\tcrc\tusers")
 for sym in sorted(want):
     if sym in provided:
         continue
     if len(want[sym]) > 1:
         conflicts += 1
-        print(f"KONFLIK {sym} {want[sym]}", file=sys.stderr)
+        print(f"CONFLICT {sym} {want[sym]}", file=sys.stderr)
         continue
     (crc, users), = want[sym].items()
-    print(f"{sym}\t{crc:#010x}\t{len(users)} modul")
+    print(f"{sym}\t{crc:#010x}\t{len(users)} modules")
     rows += 1
-print(f"{len(files)} modul, {rows} simbol dari kernel, {len(provided)} diekspor modul, {conflicts} konflik", file=sys.stderr)
+print(f"{len(files)} modules, {rows} symbols from the kernel, {len(provided)} exported by modules, {conflicts} conflicts", file=sys.stderr)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Cocokkan simbol yang diminta modul vendor di HP dengan Module.symvers.
+"""Check the symbols required by the phone's vendor modules against Module.symvers.
 
-Beda CRC berarti kernel akan menolak modul itu ("disagrees about version of symbol").
+A CRC mismatch means the kernel will reject the module ("disagrees about version of symbol").
 """
 import sys
 
@@ -18,9 +18,9 @@ for line in open(sys.argv[1], encoding="utf-8"):
     total += 1
     if name not in exports:
         missing += 1
-        print(f"HILANG {name} (dipakai {users})")
+        print(f"MISSING {name} (used by {users})")
     elif exports[name][0] != int(crc, 16):
         differ += 1
-        print(f"BEDA   {name}: modul {crc}, kernel {exports[name][0]:#010x} dari {exports[name][1]} (dipakai {users})")
-print(f"{total} simbol dicek, {missing} hilang, {differ} beda CRC")
+        print(f"DIFFERS {name}: module {crc}, kernel {exports[name][0]:#010x} from {exports[name][1]} (used by {users})")
+print(f"{total} symbols checked, {missing} missing, {differ} CRC mismatches")
 sys.exit(1 if missing or differ else 0)
