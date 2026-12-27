@@ -1,0 +1,109 @@
+name: Build 6.6
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-6.6-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    env:
+      VARIANT: rootless
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 3G
+      CCACHE_COMPILERCHECK: content
+      KBUILD_BUILD_USER: Vauzi-17
+      KBUILD_BUILD_HOST: github
+      LC_ALL: C
+      TZ: UTC
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache /usr/share/swift
+          sudo fallocate -l 12G "$RUNNER_TEMP/swap"
+          sudo chmod 600 "$RUNNER_TEMP/swap"
+          sudo mkswap "$RUNNER_TEMP/swap" > /dev/null
+          sudo swapon "$RUNNER_TEMP/swap"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bc bison ccache cpio device-tree-compiler flex \
+            gcc-aarch64-linux-gnu jq kmod libdw-dev libelf-dev libncurses-dev libssl-dev libzstd-dev \
+            liblz4-tool openssl pahole python3 python3-cryptography rsync zlib1g-dev zstd
+          free -h
+          df -h "$RUNNER_TEMP"
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-6.6-${{ hashFiles('sources-6.6.env') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-6.6-${{ hashFiles('sources-6.6.env') }}-
+            ccache-6.6-
+
+      - name: Fetch sources
+        run: bash scripts/build-6.6.sh sources
+
+      - name: Build device tree
+        run: bash scripts/build-6.6.sh dt
+
+      - name: Build Image and in-tree modules
+        id: kernel
+        run: bash scripts/build-6.6.sh kernel
+
+      - name: Build vendor modules
+        run: bash scripts/build-6.6.sh modules
+
+      - name: Sign and verify
+        run: bash scripts/build-6.6.sh verify
+
+      # Saved even when the build fails, so the next attempt does not start from scratch.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always() && steps.kernel.outcome != 'skipped'
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-6.6-${{ hashFiles('sources-6.6.env') }}-${{ github.run_id }}
+
+      - name: Summary
+        if: always()
+        run: |
+          ccache -s || true
+          df -h "$RUNNER_TEMP"
+          {
+            echo '```'
+            cat "$RUNNER_TEMP/marble/artifacts/report.txt" 2>/dev/null || echo "build did not finish"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload device tree
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: marble-6.6-dt-${{ github.sha }}
+          path: ${{ runner.temp }}/dt/*.dtb*
+          if-no-files-found: ignore
+          retention-days: 30
+
+      # certs/signing_key.pem stays on the runner; only the public certificate is uploaded.
+      - name: Upload kernel
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: marble-6.6-${{ github.sha }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+          path: |
+            ${{ runner.temp }}/marble/artifacts/*
+            ${{ runner.temp }}/marble/artifacts/.config
+            !${{ runner.temp }}/marble/artifacts/modules
+            !${{ runner.temp }}/marble/artifacts/**/*.pem

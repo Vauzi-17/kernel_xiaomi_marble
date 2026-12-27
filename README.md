@@ -5,14 +5,14 @@ Personal kernel for the POCO F5 running Lunaris Android 16. Developed in stages 
 | Stage | Goal | Status |
 | --- | --- | --- |
 | 1 | Rebuild 5.10.276 to match the ROM kernel | builds and boots (temporary boot test) |
-| 2 | Build a 6.6 kernel and its modules | not started |
+| 2 | Build a 6.6 kernel, its modules and device tree | in progress |
 | 3 | Adapt 6.6 to the Android 16 vendor | not started |
 | 4 | First 6.6 boot without touching user data | not started |
 
 **Not ready to install.** Actions only produces a raw `Image`, not a flashable zip, and it is checked against a single ROM build.
 
 ## Layout
-- `sources-5.10.env`: pinned kernel, KernelSU-Next and clang revisions.
+- `sources-5.10.env`, `sources-6.6.env`: pinned source revisions.
 - `configs/marble-5.10.config`: the ROM's `/proc/config.gz`.
 - `abi/vendor-modules-5.10.tsv`: symbols and CRCs required by the ROM's vendor modules.
 - `scripts/`: source fetching, building and checks.
@@ -32,6 +32,8 @@ for s in config image modules collect; do bash scripts/build-5.10.sh $s; done
 
 ## Sources
 - Kernel: [marble-indonesia/kernel_xiaomi_sm8450](https://github.com/marble-indonesia/kernel_xiaomi_sm8450)
+- Kernel 6.6 patches and build scripts: [AMD178B/Marble-6.6-Porting](https://github.com/AMD178B/Marble-6.6-Porting) by ZeroArch
+- Kernel 6.6, vendor modules and device tree: [tgiraud2007](https://github.com/tgiraud2007), based on [cupid-development](https://github.com/cupid-development)
 - Root: [KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next)
 
 The Linux kernel is licensed under GPL-2.0.
