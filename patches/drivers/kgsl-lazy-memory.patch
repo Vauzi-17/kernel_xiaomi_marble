@@ -1,0 +1,1022 @@
+diff --git a/qcom/opensource/graphics-kernel/Kbuild b/qcom/opensource/graphics-kernel/Kbuild
+index be228fc..4488d47 100644
+--- a/qcom/opensource/graphics-kernel/Kbuild
++++ b/qcom/opensource/graphics-kernel/Kbuild
+@@ -102,6 +102,7 @@ msm_kgsl-y = \
+ 	kgsl_eventlog.o \
+ 	kgsl_gmu_core.o \
+ 	kgsl_ioctl.o \
++	kgsl_lazy.o \
+ 	kgsl_mmu.o \
+ 	kgsl_pwrctrl.o \
+ 	kgsl_pwrscale.o \
+diff --git a/qcom/opensource/graphics-kernel/adreno_gen7_ringbuffer.c b/qcom/opensource/graphics-kernel/adreno_gen7_ringbuffer.c
+index 6a9b3ad..2d7dced 100644
+--- a/qcom/opensource/graphics-kernel/adreno_gen7_ringbuffer.c
++++ b/qcom/opensource/graphics-kernel/adreno_gen7_ringbuffer.c
+@@ -9,6 +9,7 @@
+ #include "adreno_pm4types.h"
+ #include "adreno_ringbuffer.h"
+ #include "adreno_trace.h"
++#include "kgsl_lazy.h"
+ #include "kgsl_trace.h"
+ 
+ static bool is_concurrent_binning(struct adreno_context *drawctxt)
+@@ -339,7 +340,9 @@ int gen7_ringbuffer_addcmds(struct adreno_device *adreno_dev,
+ 		cmds[index++] = profile_dwords;
+ 	}
+ 
+-	if (test_bit(KGSL_FT_PAGEFAULT_GPUHALT_ENABLE, &device->mmu.pfpolicy))
++	/* A write that waits for memory has to land before the next pagetable */
++	if (test_bit(KGSL_FT_PAGEFAULT_GPUHALT_ENABLE, &device->mmu.pfpolicy) ||
++		kgsl_lazy_active())
+ 		cmds[index++] = cp_type7_packet(CP_WAIT_MEM_WRITES, 0);
+ 
+ 	if (is_concurrent_binning(drawctxt)) {
+diff --git a/qcom/opensource/graphics-kernel/kgsl.c b/qcom/opensource/graphics-kernel/kgsl.c
+index 3f58b24..8ec5c95 100644
+--- a/qcom/opensource/graphics-kernel/kgsl.c
++++ b/qcom/opensource/graphics-kernel/kgsl.c
+@@ -31,6 +31,7 @@
+ #include "kgsl_debugfs.h"
+ #include "kgsl_device.h"
+ #include "kgsl_eventlog.h"
++#include "kgsl_lazy.h"
+ #include "kgsl_mmu.h"
+ #include "kgsl_pool.h"
+ #include "kgsl_reclaim.h"
+@@ -4266,8 +4267,9 @@ struct kgsl_mem_entry *gpumem_alloc_entry(
+ 		kgsl_cachemode_is_cached(flags))
+ 		flags |= KGSL_MEMFLAGS_IOCOHERENT;
+ 
+-	ret = kgsl_allocate_user(device, &entry->memdesc,
+-		size, flags, 0);
++	ret = kgsl_allocate_user(device, &entry->memdesc, size, flags,
++		kgsl_lazy_wanted(device, private, size, flags) ?
++			KGSL_MEMDESC_LAZY : 0);
+ 	if (ret != 0)
+ 		goto err;
+ 
+@@ -5304,6 +5306,7 @@ void kgsl_core_exit(void)
+ 	kgsl_core_debugfs_close();
+ 
+ 	kgsl_reclaim_close();
++	kgsl_lazy_exit();
+ 
+ 	/*
+ 	 * We call device_unregister()
+diff --git a/qcom/opensource/graphics-kernel/kgsl.h b/qcom/opensource/graphics-kernel/kgsl.h
+index 87040ea..b6bd0cb 100644
+--- a/qcom/opensource/graphics-kernel/kgsl.h
++++ b/qcom/opensource/graphics-kernel/kgsl.h
+@@ -255,6 +255,10 @@ struct kgsl_memdesc_ops {
+ #define KGSL_MEMDESC_SKIP_RECLAIM BIT(12)
+ /* The memdesc is hypassigned to HLOS*/
+ #define KGSL_MEMDESC_HYPASSIGNED_HLOS BIT(13)
++/* The memdesc gets its pages on first use */
++#define KGSL_MEMDESC_LAZY BIT(14)
++/* The pages of a lazy memdesc are mapped somewhere else too, so keep them */
++#define KGSL_MEMDESC_LAZY_PIN BIT(15)
+ 
+ /**
+  * struct kgsl_memdesc - GPU memory object descriptor
+@@ -303,6 +307,10 @@ struct kgsl_memdesc {
+ 	u32 gmuaddr;
+ 	/*@shmem_page_list: shmem pages list */
+ 	struct list_head shmem_page_list;
++	/** @lazy_node: Node in the list of lazy buffers */
++	struct list_head lazy_node;
++	/** @lazy_off: Chunks that have pages but are not mapped in the GPU */
++	unsigned long *lazy_off;
+ };
+ 
+ /**
+diff --git a/qcom/opensource/graphics-kernel/kgsl_iommu.c b/qcom/opensource/graphics-kernel/kgsl_iommu.c
+index 99eb4d5..c6177d9 100644
+--- a/qcom/opensource/graphics-kernel/kgsl_iommu.c
++++ b/qcom/opensource/graphics-kernel/kgsl_iommu.c
+@@ -28,6 +28,7 @@
+ 
+ #include "adreno.h"
+ #include "kgsl_device.h"
++#include "kgsl_lazy.h"
+ #include "kgsl_iommu.h"
+ #include "kgsl_mmu.h"
+ #include "kgsl_pwrctrl.h"
+@@ -389,6 +390,10 @@ kgsl_iopgtbl_map_child(struct kgsl_pagetable *pt, struct kgsl_memdesc *memdesc,
+ 	size_t mapped;
+ 	int ret;
+ 
++	ret = kgsl_lazy_pin(child, child_offset, length);
++	if (ret)
++		return ret;
++
+ 	ret = get_sg_from_child(&sgt, child, child_offset, length);
+ 	if (ret)
+ 		return ret;
+@@ -480,7 +485,10 @@ static int kgsl_iopgtbl_map(struct kgsl_pagetable *pagetable,
+ 	/* Get the protection flags for the user context */
+ 	prot = _iommu_get_protection_flags(pagetable->mmu, memdesc);
+ 
+-	if (!memdesc->sgt) {
++	if (kgsl_memdesc_is_lazy(memdesc)) {
++		/* Only the guard page now, the rest on first use */
++		mapped = memdesc->size;
++	} else if (!memdesc->sgt) {
+ 		struct sg_table sgt;
+ 		int ret;
+ 
+@@ -510,7 +518,8 @@ static int kgsl_iopgtbl_map(struct kgsl_pagetable *pagetable,
+ 				prot & ~IOMMU_WRITE);
+ 
+ 		if (!page || !ret) {
+-			_iopgtbl_unmap(pt, memdesc->gpuaddr, mapped);
++			if (!kgsl_memdesc_is_lazy(memdesc))
++				_iopgtbl_unmap(pt, memdesc->gpuaddr, mapped);
+ 			return -ENOMEM;
+ 		}
+ 	}
+@@ -521,10 +530,68 @@ static int kgsl_iopgtbl_map(struct kgsl_pagetable *pagetable,
+ static int kgsl_iopgtbl_unmap(struct kgsl_pagetable *pagetable,
+ 		struct kgsl_memdesc *memdesc)
+ {
+-	return _iopgtbl_unmap(to_iommu_pt(pagetable), memdesc->gpuaddr,
++	struct kgsl_iommu_pt *pt = to_iommu_pt(pagetable);
++
++	if (kgsl_memdesc_is_lazy(memdesc)) {
++		u64 padding = kgsl_memdesc_footprint(memdesc) - memdesc->size;
++		int ret = kgsl_lazy_unmap(memdesc);
++
++		if (padding)
++			ret |= _iopgtbl_unmap_pages(pt,
++				memdesc->gpuaddr + memdesc->size, padding);
++
++		kgsl_iommu_flush_tlb(pagetable->mmu);
++		return ret ? -EINVAL : 0;
++	}
++
++	return _iopgtbl_unmap(pt, memdesc->gpuaddr,
+ 		kgsl_memdesc_footprint(memdesc));
+ }
+ 
++int kgsl_iommu_lazy_map(struct kgsl_memdesc *memdesc, u32 pgoff, u32 npages)
++{
++	struct kgsl_pagetable *pagetable = memdesc->pagetable;
++	u64 gpuaddr = memdesc->gpuaddr + ((u64)pgoff << PAGE_SHIFT);
++	struct kgsl_iommu_pt *pt;
++	struct sg_table sgt;
++	size_t mapped = 0;
++	int ret;
++
++	if (!pagetable || !memdesc->gpuaddr)
++		return -EINVAL;
++
++	pt = to_iommu_pt(pagetable);
++
++	ret = sg_alloc_table_from_pages(&sgt, memdesc->pages + pgoff, npages,
++		0, (u64)npages << PAGE_SHIFT, GFP_KERNEL);
++	if (ret)
++		return ret;
++
++	ret = qcom_arm_lpae_map_sg(pt->pgtbl_ops, gpuaddr, sgt.sgl, sgt.nents,
++		_iommu_get_protection_flags(pagetable->mmu, memdesc),
++		GFP_KERNEL, &mapped);
++	sg_free_table(&sgt);
++
++	/* The GPU may have used the first pages already, so flush too */
++	if (ret && mapped)
++		_iopgtbl_unmap(pt, gpuaddr, mapped);
++
++	return ret;
++}
++
++/* The caller has to flush the TLB */
++int kgsl_iommu_lazy_unmap(struct kgsl_memdesc *memdesc, u32 pgoff, u32 npages)
++{
++	return _iopgtbl_unmap_pages(to_iommu_pt(memdesc->pagetable),
++		memdesc->gpuaddr + ((u64)pgoff << PAGE_SHIFT),
++		(size_t)npages << PAGE_SHIFT);
++}
++
++void kgsl_iommu_lazy_flush(struct kgsl_memdesc *memdesc)
++{
++	kgsl_iommu_flush_tlb(memdesc->pagetable->mmu);
++}
++
+ static int _iommu_unmap(struct iommu_domain *domain, u64 addr, size_t size)
+ {
+ 	size_t unmapped = 0;
+@@ -1207,6 +1274,45 @@ static bool kgsl_iommu_check_stall_on_fault(struct kgsl_iommu_context *ctx,
+ 	return true;
+ }
+ 
++/*
++ * Give memory to a lazy buffer and let the stalled access try again.
++ * Return true if that was done. This runs in the threaded interrupt of the
++ * SMMU driver, which keeps the SMMU powered.
++ */
++static bool kgsl_iommu_lazy_fault(struct kgsl_iommu_context *ctx,
++		struct kgsl_process_private *private, unsigned long addr,
++		int flags)
++{
++	int ret;
++
++	if (!kgsl_lazy_active() || IS_ERR_OR_NULL(private) ||
++		!(flags & IOMMU_FAULT_TRANSLATION) ||
++		!(flags & IOMMU_FAULT_TRANSACTION_STALLED))
++		return false;
++
++	ret = kgsl_lazy_fault(private, addr);
++	if (ret < 0)
++		return false;
++
++	/* It had memory already: fine a few times, but do not go on forever */
++	if (!ret || ctx->lazy_addr != addr)
++		ctx->lazy_repeat = 0;
++	else if (++ctx->lazy_repeat > 100)
++		return false;
++	ctx->lazy_addr = addr;
++
++	KGSL_IOMMU_SET_CTX_REG(ctx, KGSL_IOMMU_CTX_FSR,
++		KGSL_IOMMU_GET_CTX_REG(ctx, KGSL_IOMMU_CTX_FSR));
++	/* Clear the fault before the access is tried again */
++	wmb();
++	/* 0: retry, 1: terminate */
++	KGSL_IOMMU_SET_CTX_REG(ctx, KGSL_IOMMU_CTX_RESUME, 0);
++	/* Make sure that the SMMU goes on before the interrupt returns */
++	wmb();
++
++	return true;
++}
++
+ static int kgsl_iommu_fault_handler(struct kgsl_mmu *mmu,
+ 		struct kgsl_iommu_context *ctx, unsigned long addr, int flags)
+ {
+@@ -1221,6 +1327,13 @@ static int kgsl_iommu_fault_handler(struct kgsl_mmu *mmu,
+ 	contextidr = KGSL_IOMMU_GET_CTX_REG(ctx, KGSL_IOMMU_CTX_CONTEXTIDR);
+ 
+ 	private = kgsl_iommu_get_process(ptbase);
++
++	if (kgsl_iommu_lazy_fault(ctx, private, addr, flags)) {
++		kgsl_process_private_put(private);
++		/* The SMMU driver must not touch FSR and RESUME any more */
++		return -EBUSY;
++	}
++
+ 	context = kgsl_context_get(device, contextidr);
+ 
+ 	stall = kgsl_iommu_check_stall_on_fault(ctx, mmu, flags);
+@@ -1792,7 +1905,11 @@ static void kgsl_iommu_configure_gpu_sctlr(struct kgsl_mmu *mmu,
+ 	 */
+ 
+ 	sctlr_val = KGSL_IOMMU_GET_CTX_REG(ctx, KGSL_IOMMU_CTX_SCTLR);
+-	if (test_bit(KGSL_FT_PAGEFAULT_GPUHALT_ENABLE, &pf_policy)) {
++	if (kgsl_lazy_active()) {
++		/* Lazy buffers need the STALL mode, whatever the policy is */
++		sctlr_val |= (0x1 << KGSL_IOMMU_SCTLR_CFCFG_SHIFT);
++		sctlr_val &= ~(0x1 << KGSL_IOMMU_SCTLR_HUPCF_SHIFT);
++	} else if (test_bit(KGSL_FT_PAGEFAULT_GPUHALT_ENABLE, &pf_policy)) {
+ 		if (test_bit(KGSL_MMU_PAGEFAULT_TERMINATE, &mmu->features)) {
+ 			sctlr_val &= ~(0x1 << KGSL_IOMMU_SCTLR_CFCFG_SHIFT);
+ 			sctlr_val &= ~(0x1 << KGSL_IOMMU_SCTLR_HUPCF_SHIFT);
+@@ -2045,6 +2162,27 @@ static int kgsl_iommu_set_pf_policy_ctxt(struct kgsl_mmu *mmu,
+ 	return 0;
+ }
+ 
++void kgsl_iommu_lazy_stall(struct kgsl_device *device)
++{
++	struct kgsl_mmu *mmu = &device->mmu;
++	struct kgsl_iommu *iommu = &mmu->iommu;
++
++	/* If the GPU is off, kgsl_iommu_start() does it */
++	mutex_lock(&device->mutex);
++	if (device->state == KGSL_STATE_ACTIVE) {
++		kgsl_iommu_enable_clk(mmu);
++		kgsl_iommu_configure_gpu_sctlr(mmu, mmu->pfpolicy,
++			&iommu->user_context);
++		if (iommu->lpac_context.domain)
++			kgsl_iommu_configure_gpu_sctlr(mmu, mmu->pfpolicy,
++				&iommu->lpac_context);
++		/* The first lazy buffer may be used right after this */
++		wmb();
++		kgsl_iommu_disable_clk(mmu);
++	}
++	mutex_unlock(&device->mutex);
++}
++
+ static int kgsl_iommu_set_pf_policy(struct kgsl_mmu *mmu,
+ 				unsigned long pf_policy)
+ {
+@@ -3067,6 +3205,11 @@ static const struct kgsl_mmu_pt_ops iopgtbl_pt_ops = {
+ 	.addr_in_range = kgsl_iommu_addr_in_range,
+ };
+ 
++bool kgsl_iommu_lazy_supported(struct kgsl_pagetable *pt)
++{
++	return !IS_ERR_OR_NULL(pt) && pt->pt_ops == &iopgtbl_pt_ops;
++}
++
+ static const struct kgsl_mmu_pt_ops secure_pt_ops = {
+ 	.mmu_map = kgsl_iommu_secure_map,
+ 	.mmu_unmap = kgsl_iommu_secure_unmap,
+diff --git a/qcom/opensource/graphics-kernel/kgsl_iommu.h b/qcom/opensource/graphics-kernel/kgsl_iommu.h
+index 2aec6e9..6a9d796 100644
+--- a/qcom/opensource/graphics-kernel/kgsl_iommu.h
++++ b/qcom/opensource/graphics-kernel/kgsl_iommu.h
+@@ -140,6 +140,10 @@ struct kgsl_iommu_context {
+ 	struct ratelimit_state ratelimit;
+ 	struct iommu_domain *domain;
+ 	struct adreno_smmu_priv adreno_smmu;
++	/** @lazy_addr: Last fault address of a lazy buffer that had memory */
++	u64 lazy_addr;
++	/** @lazy_repeat: How often it was tried again */
++	u32 lazy_repeat;
+ };
+ 
+ /*
+diff --git a/qcom/opensource/graphics-kernel/kgsl_lazy.c b/qcom/opensource/graphics-kernel/kgsl_lazy.c
+new file mode 100644
+index 0000000..66100b8
+--- /dev/null
++++ b/qcom/opensource/graphics-kernel/kgsl_lazy.c
+@@ -0,0 +1,565 @@
++// SPDX-License-Identifier: GPL-2.0-only
++
++#include <linux/bitmap.h>
++#include <linux/cred.h>
++#include <linux/delay.h>
++#include <linux/highmem.h>
++#include <linux/ktime.h>
++#include <linux/mm.h>
++#include <linux/module.h>
++#include <linux/moduleparam.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++#include <linux/uidgid.h>
++#include <linux/workqueue.h>
++
++#include "kgsl_device.h"
++#include "kgsl_lazy.h"
++#include "kgsl_mmu.h"
++#include "kgsl_pool.h"
++#include "kgsl_sharedmem.h"
++
++/* Chunks that the trimmer looks at while it holds the lock of a buffer */
++#define TRIM_BATCH 128
++#define TRIM_PROCS 16
++
++/* The smallest value for lazy_min_kb. The driver's own buffers are smaller */
++#define MIN_SIZE_KB 256U
++
++/*
++ * For every chunk, under memdesc->lock:
++ *   no pages			not mapped, the first access gives it memory
++ *   pages, lazy_off clear	mapped in the GPU pagetable
++ *   pages, lazy_off set	taken out by the trimmer, the next access or the
++ *				trimmer itself decides what happens to the pages
++ */
++
++atomic_t kgsl_lazy_buffers = ATOMIC_INIT(0);
++static DEFINE_MUTEX(lazy_mutex);
++/* Protects lazy_list */
++static DEFINE_SPINLOCK(lazy_lock);
++static LIST_HEAD(lazy_list);
++
++static uint lazy_uid;
++module_param(lazy_uid, uint, 0600);
++MODULE_PARM_DESC(lazy_uid, "Uid whose large GPU buffers get memory on first use (0: off)");
++
++static uint lazy_min_kb = 1024;
++module_param(lazy_min_kb, uint, 0600);
++MODULE_PARM_DESC(lazy_min_kb, "Smallest buffer that gets memory on first use");
++
++static atomic64_t stat_size, stat_used, stat_gpu, stat_cpu, stat_trimmed;
++static atomic_t stat_fail;
++static u64 stat_max_ns;
++
++static u32 chunk_len(const struct kgsl_memdesc *memdesc, u32 start)
++{
++	return min_t(u32, KGSL_LAZY_CHUNK_PAGES, memdesc->page_count - start);
++}
++
++static bool chunk_is_off(const struct kgsl_memdesc *memdesc, u32 start)
++{
++	return test_bit(start / KGSL_LAZY_CHUNK_PAGES, memdesc->lazy_off);
++}
++
++bool kgsl_lazy_wanted(struct kgsl_device *device,
++		struct kgsl_process_private *private, u64 size, u64 flags)
++{
++	uint uid = READ_ONCE(lazy_uid);
++
++	if (!uid || from_kuid(&init_user_ns, current_uid()) != uid)
++		return false;
++
++	/* Only coherent buffers, which never need cache maintenance by page */
++	return size >= (u64)max(READ_ONCE(lazy_min_kb), MIN_SIZE_KB) << 10 &&
++		(flags & KGSL_MEMFLAGS_IOCOHERENT) &&
++		kgsl_cachemode_is_cached(flags) &&
++		!(flags & (KGSL_MEMFLAGS_SECURE | KGSL_MEMFLAGS_USE_CPU_MAP |
++			KGSL_MEMFLAGS_VBO)) &&
++		kgsl_mmu_has_feature(device, KGSL_MMU_IO_COHERENT) &&
++		kgsl_iommu_lazy_supported(private->pagetable);
++}
++
++static void chunk_free(struct page **pages, u32 npages, bool to_pool)
++{
++	u32 i, n;
++
++	for (i = 0; i < npages; i += n) {
++		struct page *page = pages[i];
++		unsigned int order = compound_order(page);
++
++		n = 1 << order;
++		if (to_pool)
++			kgsl_pool_free_page(page);
++		else
++			__free_pages(page, order);
++	}
++}
++
++static int chunk_alloc(struct kgsl_memdesc *memdesc, struct page **pages,
++		u32 npages)
++{
++	u32 align = ilog2(KGSL_LAZY_CHUNK_PAGES * PAGE_SIZE), count = 0;
++	int page_size = kgsl_get_page_size((size_t)npages << PAGE_SHIFT, align);
++
++	while (count < npages) {
++		int ret = kgsl_pool_alloc_page(&page_size, &pages[count],
++			npages - count, &align, memdesc->dev);
++
++		if (ret == -EAGAIN)
++			continue;
++		if (ret <= 0) {
++			chunk_free(pages, count, true);
++			return ret ? ret : -ENOMEM;
++		}
++
++		count += ret;
++		page_size = kgsl_get_page_size(
++			(size_t)(npages - count) << PAGE_SHIFT, align);
++	}
++
++	return 0;
++}
++
++/* Call with memdesc->lock held. Returns 1 if the chunk is mapped already */
++static int chunk_populate(struct kgsl_memdesc *memdesc, u32 start)
++{
++	struct page *pages[KGSL_LAZY_CHUNK_PAGES];
++	u32 npages = chunk_len(memdesc, start);
++	int ret;
++
++	if (memdesc->pages[start]) {
++		if (!chunk_is_off(memdesc, start))
++			return 1;
++
++		ret = kgsl_iommu_lazy_map(memdesc, start, npages);
++		if (!ret)
++			__clear_bit(start / KGSL_LAZY_CHUNK_PAGES,
++				memdesc->lazy_off);
++		return ret;
++	}
++
++	ret = chunk_alloc(memdesc, pages, npages);
++	if (ret)
++		return ret;
++
++	memcpy(&memdesc->pages[start], pages, npages * sizeof(*pages));
++
++	ret = kgsl_iommu_lazy_map(memdesc, start, npages);
++	if (ret) {
++		memset(&memdesc->pages[start], 0, npages * sizeof(*pages));
++		chunk_free(pages, npages, true);
++		return ret;
++	}
++
++	atomic64_add((u64)npages << PAGE_SHIFT, &stat_used);
++	KGSL_STATS_ADD((u64)npages << PAGE_SHIFT, &kgsl_driver.stats.page_alloc,
++		&kgsl_driver.stats.page_alloc_max);
++	return 0;
++}
++
++static void chunk_forget(struct kgsl_memdesc *memdesc, u32 start, bool to_pool)
++{
++	u32 npages = chunk_len(memdesc, start);
++
++	chunk_free(&memdesc->pages[start], npages, to_pool);
++	memset(&memdesc->pages[start], 0, npages * sizeof(*memdesc->pages));
++	atomic64_sub((u64)npages << PAGE_SHIFT, &stat_used);
++	atomic_long_sub((long)npages << PAGE_SHIFT,
++		&kgsl_driver.stats.page_alloc);
++}
++
++int kgsl_lazy_pin(struct kgsl_memdesc *memdesc, u64 offset, u64 length)
++{
++	u32 start = round_down(offset >> PAGE_SHIFT, KGSL_LAZY_CHUNK_PAGES);
++	u64 end = PAGE_ALIGN(offset + length) >> PAGE_SHIFT;
++	int ret = 0;
++
++	if (!kgsl_memdesc_is_lazy(memdesc))
++		return 0;
++	if (end > memdesc->page_count)
++		return -ERANGE;
++
++	mutex_lock(&memdesc->lock);
++	SET_FLAG(KGSL_MEMDESC_LAZY_PIN, &memdesc->priv);
++	for (; start < end && ret >= 0; start += KGSL_LAZY_CHUNK_PAGES)
++		ret = chunk_populate(memdesc, start);
++	mutex_unlock(&memdesc->lock);
++
++	return min(ret, 0);
++}
++
++int kgsl_lazy_unmap(struct kgsl_memdesc *memdesc)
++{
++	u32 start;
++	int ret = 0;
++
++	mutex_lock(&memdesc->lock);
++	for (start = 0; start < memdesc->page_count;
++			start += KGSL_LAZY_CHUNK_PAGES)
++		if (memdesc->pages[start] && !chunk_is_off(memdesc, start))
++			ret |= kgsl_iommu_lazy_unmap(memdesc, start,
++				chunk_len(memdesc, start));
++	mutex_unlock(&memdesc->lock);
++
++	return ret ? -EINVAL : 0;
++}
++
++static struct kgsl_mem_entry *lazy_find(struct kgsl_process_private *private,
++		u64 gpuaddr)
++{
++	struct kgsl_memdesc *memdesc;
++	struct kgsl_mem_entry *ret = NULL;
++
++	/* Buffers that wait to be freed count too: the GPU still uses them */
++	spin_lock(&lazy_lock);
++	list_for_each_entry(memdesc, &lazy_list, lazy_node) {
++		struct kgsl_mem_entry *entry =
++			container_of(memdesc, struct kgsl_mem_entry, memdesc);
++
++		if (READ_ONCE(entry->priv) == private &&
++			TEST_FLAG(KGSL_MEMDESC_MAPPED, &memdesc->priv) &&
++			gpuaddr >= memdesc->gpuaddr &&
++			gpuaddr - memdesc->gpuaddr < memdesc->size) {
++			ret = kgsl_mem_entry_get(entry);
++			break;
++		}
++	}
++	spin_unlock(&lazy_lock);
++
++	return ret;
++}
++
++int kgsl_lazy_fault(struct kgsl_process_private *private, u64 gpuaddr)
++{
++	ktime_t begin = ktime_get();
++	struct kgsl_mem_entry *entry = lazy_find(private, gpuaddr);
++	struct kgsl_memdesc *memdesc;
++	u32 start;
++	int ret, tries = 0;
++	u64 ns;
++
++	if (!entry)
++		return -ENOENT;
++
++	memdesc = &entry->memdesc;
++	start = round_down((gpuaddr - memdesc->gpuaddr) >> PAGE_SHIFT,
++		KGSL_LAZY_CHUNK_PAGES);
++
++	do {
++		mutex_lock(&memdesc->lock);
++		ret = chunk_populate(memdesc, start);
++		mutex_unlock(&memdesc->lock);
++		/* The GPU can wait. Without memory its data would be lost */
++		if (ret < 0)
++			msleep(20);
++	} while (ret < 0 && ++tries < 50);
++
++	if (ret < 0) {
++		atomic_inc(&stat_fail);
++		pr_err_ratelimited("kgsl: lazy: no memory for a GPU access: %d\n",
++			ret);
++	} else if (!ret) {
++		atomic64_inc(&stat_gpu);
++	}
++
++	ns = ktime_to_ns(ktime_sub(ktime_get(), begin));
++	if (ns > READ_ONCE(stat_max_ns))
++		WRITE_ONCE(stat_max_ns, ns);
++
++	kgsl_mem_entry_put_deferred(entry);
++	return ret;
++}
++
++static vm_fault_t kgsl_lazy_vmfault(struct kgsl_memdesc *memdesc,
++		struct vm_area_struct *vma, struct vm_fault *vmf)
++{
++	u64 offset = ((u64)vma->vm_pgoff << PAGE_SHIFT) +
++		(vmf->address - vma->vm_start);
++	u32 pgoff = offset >> PAGE_SHIFT;
++	struct page *page;
++	vm_fault_t fault;
++	int ret;
++
++	if (offset >= memdesc->size)
++		return VM_FAULT_SIGBUS;
++
++	mutex_lock(&memdesc->lock);
++	ret = chunk_populate(memdesc,
++		round_down(pgoff, KGSL_LAZY_CHUNK_PAGES));
++	if (ret < 0) {
++		mutex_unlock(&memdesc->lock);
++		return VM_FAULT_OOM;
++	}
++	if (!ret)
++		atomic64_inc(&stat_cpu);
++
++	page = memdesc->pages[pgoff];
++	get_page(page);
++	mutex_unlock(&memdesc->lock);
++
++	fault = vmf_insert_page(vma, vmf->address, page);
++	put_page(page);
++	return fault;
++}
++
++/* The kernel maps a buffer as a whole. Do not fill a large one for that */
++static int kgsl_lazy_map_kernel(struct kgsl_memdesc *memdesc)
++{
++	return -EOPNOTSUPP;
++}
++
++static void kgsl_lazy_unmap_kernel(struct kgsl_memdesc *memdesc)
++{
++}
++
++static void kgsl_lazy_free(struct kgsl_memdesc *memdesc)
++{
++	u32 start;
++
++	spin_lock(&lazy_lock);
++	list_del(&memdesc->lazy_node);
++	spin_unlock(&lazy_lock);
++	atomic64_sub(memdesc->size, &stat_size);
++	atomic_dec(&kgsl_lazy_buffers);
++
++	/* As in kgsl_free_pages(): the GPU can still reach the pages */
++	if (TEST_FLAG(KGSL_MEMDESC_MAPPED, &memdesc->priv))
++		return;
++
++	for (start = 0; start < memdesc->page_count;
++			start += KGSL_LAZY_CHUNK_PAGES)
++		if (memdesc->pages[start])
++			chunk_forget(memdesc, start, true);
++
++	bitmap_free(memdesc->lazy_off);
++	memdesc->lazy_off = NULL;
++	kvfree(memdesc->pages);
++	memdesc->pages = NULL;
++	memdesc->page_count = 0;
++}
++
++static const struct kgsl_memdesc_ops kgsl_lazy_ops = {
++	.free = kgsl_lazy_free,
++	.vmflags = VM_DONTDUMP | VM_DONTEXPAND | VM_DONTCOPY | VM_MIXEDMAP,
++	.vmfault = kgsl_lazy_vmfault,
++	.map_kernel = kgsl_lazy_map_kernel,
++	.unmap_kernel = kgsl_lazy_unmap_kernel,
++	.put_gpuaddr = kgsl_unmap_and_put_gpuaddr,
++};
++
++int kgsl_lazy_init(struct kgsl_device *device, struct kgsl_memdesc *memdesc)
++{
++	u32 npages = memdesc->size >> PAGE_SHIFT;
++
++	memdesc->pages = kvcalloc(npages, sizeof(*memdesc->pages), GFP_KERNEL);
++	if (!memdesc->pages)
++		return -ENOMEM;
++
++	memdesc->lazy_off = bitmap_zalloc(
++		DIV_ROUND_UP(npages, KGSL_LAZY_CHUNK_PAGES), GFP_KERNEL);
++	if (!memdesc->lazy_off) {
++		kvfree(memdesc->pages);
++		memdesc->pages = NULL;
++		return -ENOMEM;
++	}
++
++	memdesc->page_count = npages;
++	memdesc->ops = &kgsl_lazy_ops;
++	atomic64_add(memdesc->size, &stat_size);
++
++	spin_lock(&lazy_lock);
++	list_add(&memdesc->lazy_node, &lazy_list);
++	spin_unlock(&lazy_lock);
++
++	/* The stall mode has to be on before the first buffer can be used */
++	mutex_lock(&lazy_mutex);
++	if (atomic_inc_return(&kgsl_lazy_buffers) == 1)
++		kgsl_iommu_lazy_stall(device);
++	mutex_unlock(&lazy_mutex);
++
++	return 0;
++}
++
++static bool chunk_is_zero(struct kgsl_memdesc *memdesc, u32 start)
++{
++	u32 i, npages = chunk_len(memdesc, start);
++
++	for (i = 0; i < npages; i++) {
++		struct page *page = memdesc->pages[start + i];
++
++		/* Somebody else holds the page, such as direct I/O */
++		if (page_count(page) != 1)
++			return false;
++		if (memchr_inv(page_address(page), 0, PAGE_SIZE))
++			return false;
++	}
++
++	return true;
++}
++
++/*
++ * Unmap the chunks that hold only zeros. Return true if there are any.
++ * Call with memdesc->lock held.
++ */
++static bool trim_unmap(struct kgsl_memdesc *memdesc, u32 first, u32 end)
++{
++	bool found = false;
++	u32 start;
++
++	for (start = first; start < end; start += KGSL_LAZY_CHUNK_PAGES) {
++		if (!memdesc->pages[start])
++			continue;
++
++		if (!chunk_is_off(memdesc, start)) {
++			if (!chunk_is_zero(memdesc, start))
++				continue;
++			if (kgsl_iommu_lazy_unmap(memdesc, start,
++					chunk_len(memdesc, start))) {
++				/* Should not happen. Leave this buffer alone */
++				pr_err("kgsl: lazy: unmap failed\n");
++				SET_FLAG(KGSL_MEMDESC_LAZY_PIN, &memdesc->priv);
++				return found;
++			}
++			__set_bit(start / KGSL_LAZY_CHUNK_PAGES,
++				memdesc->lazy_off);
++		}
++		found = true;
++	}
++
++	return found;
++}
++
++/*
++ * Take back chunks that hold only zeros while the GPU may use the buffer.
++ * An access to an unmapped chunk stalls and maps the same pages again, which
++ * also clears lazy_off. So the chunks that are still off after the TLB flush
++ * can not have changed since, but a write may have come in before it.
++ *
++ * The lock is not held during the flush: the flush may have to wait for a
++ * stalled access, and that needs the lock.
++ */
++static void trim_entry(struct kgsl_mem_entry *entry)
++{
++	struct kgsl_memdesc *memdesc = &entry->memdesc;
++	u32 first, end, start;
++
++	for (first = 0; first < memdesc->page_count; first = end) {
++		end = min_t(u32, memdesc->page_count,
++			first + TRIM_BATCH * KGSL_LAZY_CHUNK_PAGES);
++
++		mutex_lock(&memdesc->lock);
++		/*
++		 * Not if the CPU can reach the pages. A mapping that is being
++		 * made now gets its first page only under this lock.
++		 */
++		if (atomic_read(&entry->map_count) ||
++			TEST_FLAG(KGSL_MEMDESC_LAZY_PIN, &memdesc->priv)) {
++			mutex_unlock(&memdesc->lock);
++			return;
++		}
++		if (!trim_unmap(memdesc, first, end)) {
++			mutex_unlock(&memdesc->lock);
++			cond_resched();
++			continue;
++		}
++		mutex_unlock(&memdesc->lock);
++
++		kgsl_iommu_lazy_flush(memdesc);
++
++		mutex_lock(&memdesc->lock);
++		for (start = first; start < end;
++				start += KGSL_LAZY_CHUNK_PAGES) {
++			if (!memdesc->pages[start] ||
++				!chunk_is_off(memdesc, start))
++				continue;
++
++			if (chunk_is_zero(memdesc, start)) {
++				__clear_bit(start / KGSL_LAZY_CHUNK_PAGES,
++					memdesc->lazy_off);
++				chunk_forget(memdesc, start, false);
++				atomic64_inc(&stat_trimmed);
++			} else {
++				/* If this fails, the next access does it */
++				chunk_populate(memdesc, start);
++			}
++		}
++		mutex_unlock(&memdesc->lock);
++		cond_resched();
++	}
++}
++
++static void lazy_trim_work(struct work_struct *work)
++{
++	struct kgsl_process_private *procs[TRIM_PROCS], *private;
++	int i, count = 0;
++
++	if (!kgsl_lazy_active())
++		return;
++
++	read_lock(&kgsl_driver.proclist_lock);
++	list_for_each_entry(private, &kgsl_driver.process_list, list) {
++		if (count == TRIM_PROCS)
++			break;
++		if (kgsl_process_private_get(private))
++			procs[count++] = private;
++	}
++	read_unlock(&kgsl_driver.proclist_lock);
++
++	for (i = 0; i < count; i++) {
++		int id = 0;
++
++		for (;; id++) {
++			struct kgsl_mem_entry *entry;
++			bool lazy;
++
++			spin_lock(&procs[i]->mem_lock);
++			entry = idr_get_next(&procs[i]->mem_idr, &id);
++			if (!entry) {
++				spin_unlock(&procs[i]->mem_lock);
++				break;
++			}
++			lazy = kgsl_memdesc_is_lazy(&entry->memdesc) &&
++				!entry->pending_free && kgsl_mem_entry_get(entry);
++			spin_unlock(&procs[i]->mem_lock);
++
++			if (lazy) {
++				trim_entry(entry);
++				kgsl_mem_entry_put(entry);
++			}
++		}
++		kgsl_process_private_put(procs[i]);
++	}
++}
++
++static DECLARE_WORK(trim_work, lazy_trim_work);
++
++static int lazy_trim_set(const char *val, const struct kernel_param *kp)
++{
++	queue_work(system_unbound_wq, &trim_work);
++	return 0;
++}
++
++static int lazy_stats_get(char *buf, const struct kernel_param *kp)
++{
++	return sysfs_emit(buf,
++		"buffers %d size_mb %lld used_mb %lld gpu %lld cpu %lld trimmed_mb %lld fail %d max_us %llu\n",
++		atomic_read(&kgsl_lazy_buffers), atomic64_read(&stat_size) >> 20,
++		atomic64_read(&stat_used) >> 20, atomic64_read(&stat_gpu),
++		atomic64_read(&stat_cpu),
++		(atomic64_read(&stat_trimmed) * KGSL_LAZY_CHUNK_PAGES) >>
++			(20 - PAGE_SHIFT),
++		atomic_read(&stat_fail), READ_ONCE(stat_max_ns) / 1000);
++}
++
++static const struct kernel_param_ops lazy_trim_ops = { .set = lazy_trim_set };
++module_param_cb(lazy_trim, &lazy_trim_ops, NULL, 0200);
++MODULE_PARM_DESC(lazy_trim, "Write anything: take back the parts that hold only zeros");
++
++static const struct kernel_param_ops lazy_stats_ops = { .get = lazy_stats_get };
++module_param_cb(lazy_stats, &lazy_stats_ops, NULL, 0400);
++
++void kgsl_lazy_exit(void)
++{
++	cancel_work_sync(&trim_work);
++}
+diff --git a/qcom/opensource/graphics-kernel/kgsl_lazy.h b/qcom/opensource/graphics-kernel/kgsl_lazy.h
+new file mode 100644
+index 0000000..72c7f65
+--- /dev/null
++++ b/qcom/opensource/graphics-kernel/kgsl_lazy.h
+@@ -0,0 +1,65 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef __KGSL_LAZY_H
++#define __KGSL_LAZY_H
++
++#include <linux/atomic.h>
++#include <linux/types.h>
++
++/*
++ * Lazy buffers: a large buffer of one chosen app gets its pages on the first
++ * access of the CPU or the GPU instead of at allocation time. A GPU access to
++ * a part without memory stalls in the SMMU until the pages are mapped.
++ *
++ * Off unless the module parameter lazy_uid is set.
++ */
++
++/* Memory comes and goes in chunks: a chunk has all of its pages or none */
++#define KGSL_LAZY_CHUNK_PAGES 16
++
++struct kgsl_device;
++struct kgsl_memdesc;
++struct kgsl_pagetable;
++struct kgsl_process_private;
++
++extern atomic_t kgsl_lazy_buffers;
++
++/* True while a lazy buffer exists: the SMMU has to stall on a fault then */
++static inline bool kgsl_lazy_active(void)
++{
++	return atomic_read(&kgsl_lazy_buffers) > 0;
++}
++
++/* kgsl_lazy_wanted - Should this allocation be lazy? */
++bool kgsl_lazy_wanted(struct kgsl_device *device,
++		struct kgsl_process_private *private, u64 size, u64 flags);
++
++/* kgsl_lazy_init - Set up a memdesc without memory */
++int kgsl_lazy_init(struct kgsl_device *device, struct kgsl_memdesc *memdesc);
++
++/*
++ * kgsl_lazy_pin - Give memory to a range and keep it. Used when the pages are
++ * mapped somewhere else too
++ */
++int kgsl_lazy_pin(struct kgsl_memdesc *memdesc, u64 offset, u64 length);
++
++/* kgsl_lazy_unmap - Unmap all chunks that have memory from the GPU */
++int kgsl_lazy_unmap(struct kgsl_memdesc *memdesc);
++
++/*
++ * kgsl_lazy_fault - Give memory to the address of a GPU fault
++ *
++ * Return: 0 if there is memory now, 1 if there was memory already, or a
++ * negative error if the address does not belong to a lazy buffer
++ */
++int kgsl_lazy_fault(struct kgsl_process_private *private, u64 gpuaddr);
++
++void kgsl_lazy_exit(void);
++
++/* In kgsl_iommu.c */
++bool kgsl_iommu_lazy_supported(struct kgsl_pagetable *pt);
++void kgsl_iommu_lazy_stall(struct kgsl_device *device);
++int kgsl_iommu_lazy_map(struct kgsl_memdesc *memdesc, u32 pgoff, u32 npages);
++int kgsl_iommu_lazy_unmap(struct kgsl_memdesc *memdesc, u32 pgoff, u32 npages);
++void kgsl_iommu_lazy_flush(struct kgsl_memdesc *memdesc);
++
++#endif
+diff --git a/qcom/opensource/graphics-kernel/kgsl_sharedmem.c b/qcom/opensource/graphics-kernel/kgsl_sharedmem.c
+index 2f6e520..4e70a08 100644
+--- a/qcom/opensource/graphics-kernel/kgsl_sharedmem.c
++++ b/qcom/opensource/graphics-kernel/kgsl_sharedmem.c
+@@ -14,6 +14,7 @@
+ #include <linux/version.h>
+ 
+ #include "kgsl_device.h"
++#include "kgsl_lazy.h"
+ #include "kgsl_pool.h"
+ #include "kgsl_reclaim.h"
+ #include "kgsl_sharedmem.h"
+@@ -1830,6 +1831,9 @@ static int kgsl_alloc_pages(struct kgsl_device *device,
+ 	atomic_or(priv, &memdesc->priv);
+ 	memdesc->size = size;
+ 
++	if (priv & KGSL_MEMDESC_LAZY)
++		return kgsl_lazy_init(device, memdesc);
++
+ 	if (priv & KGSL_MEMDESC_SYSMEM) {
+ 		memdesc->ops = &kgsl_system_ops;
+ 		count = kgsl_system_alloc_pages(memdesc, &pages);
+diff --git a/qcom/opensource/graphics-kernel/kgsl_sharedmem.h b/qcom/opensource/graphics-kernel/kgsl_sharedmem.h
+index e0931df..92baef3 100644
+--- a/qcom/opensource/graphics-kernel/kgsl_sharedmem.h
++++ b/qcom/opensource/graphics-kernel/kgsl_sharedmem.h
+@@ -300,6 +300,17 @@ static inline bool kgsl_memdesc_is_secured(const struct kgsl_memdesc *memdesc)
+ 	return memdesc && (TEST_FLAG(KGSL_MEMDESC_SECURE, &memdesc->priv));
+ }
+ 
++/*
++ * kgsl_memdesc_is_lazy - does this buffer get its pages on first use?
++ * @memdesc: the memdesc
++ *
++ * Return: true if pages of the memdesc can be missing, false otherwise
++ */
++static inline bool kgsl_memdesc_is_lazy(const struct kgsl_memdesc *memdesc)
++{
++	return memdesc && (TEST_FLAG(KGSL_MEMDESC_LAZY, &memdesc->priv));
++}
++
+ /*
+  * kgsl_memdesc_is_reclaimed - check if a buffer is reclaimed
+  * @memdesc: the memdesc

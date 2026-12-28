@@ -18,6 +18,7 @@ Personal kernel for the POCO F5 running Lunaris Android 16. Developed in stages 
 - `configs/marble-5.10.config`: the ROM's `/proc/config.gz`.
 - `configs/ksunext-6.6.config`: root and extra features for 6.6.
 - `patches/devicetree/`: all 9 stock GPU levels (110 to 591 MHz), higher GPU memory bus votes and the 130 Hz panel mode for 6.6, with stock GPU voltages.
+- `patches/drivers/`: fixes for the 6.6 vendor modules, and an opt-in KGSL mode that gives large GPU buffers of one app their memory on first use (`lazy_uid`, off by default).
 - `abi/vendor-modules-5.10.tsv`: symbols and CRCs required by the ROM's vendor modules.
 - `mini/`: tiny init with a USB serial shell, for first boots without Android.
 - `boot-6.6/`: module load order and blocklist, from the LineageOS sm8450-common device tree.
