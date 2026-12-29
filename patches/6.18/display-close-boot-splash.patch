@@ -1,0 +1,160 @@
+diff --git a/qcom/opensource/display-drivers/msm/dsi/dsi_display.c b/qcom/opensource/display-drivers/msm/dsi/dsi_display.c
+index 2d425c3..7f5b680 100644
+--- a/qcom/opensource/display-drivers/msm/dsi/dsi_display.c
++++ b/qcom/opensource/display-drivers/msm/dsi/dsi_display.c
+@@ -5357,8 +5357,16 @@ static int _dsi_display_dev_deinit(struct dsi_display *display)
+ int dsi_display_cont_splash_res_disable(void *dsi_display)
+ {
+ 	struct dsi_display *display = dsi_display;
++	struct dsi_panel *panel = display->panel;
+ 	int rc = 0;
+ 
++	/* As in dsi_panel_power_off(): no level on the reset pin of a panel without power */
++	if (gpio_is_valid(panel->reset_config.reset_gpio) && !panel->reset_gpio_always_on) {
++		gpio_direction_output(panel->reset_config.reset_gpio, 0);
++		if (panel->mi.power_off_delay_ms[1])
++			mdelay(panel->mi.power_off_delay_ms[1]);
++	}
++
+ 	/* Remove the panel vote that was added during dsi display probe */
+ 	rc = dsi_pwr_enable_regulator(&display->panel->power_info, false);
+ 	if (rc)
+diff --git a/qcom/opensource/display-drivers/msm/sde/sde_encoder_phys_vid.c b/qcom/opensource/display-drivers/msm/sde/sde_encoder_phys_vid.c
+index 8be28d1..ddc02e3 100644
+--- a/qcom/opensource/display-drivers/msm/sde/sde_encoder_phys_vid.c
++++ b/qcom/opensource/display-drivers/msm/sde/sde_encoder_phys_vid.c
+@@ -1060,6 +1060,7 @@ static int sde_encoder_phys_vid_prepare_for_kickoff(
+ 		struct sde_encoder_phys *phys_enc,
+ 		struct sde_encoder_kickoff_params *params)
+ {
++	static atomic_t logged;
+ 	struct sde_encoder_phys_vid *vid_enc;
+ 	struct sde_hw_ctl *ctl;
+ 	bool recovery_events;
+@@ -1084,7 +1085,7 @@ static int sde_encoder_phys_vid_prepare_for_kickoff(
+ 	 * hw supports hardware initiated ctl reset, so before we kickoff a new
+ 	 * frame, need to check and wait for hw initiated ctl reset completion
+ 	 */
+-	if (phys_enc->cont_splash_enabled)
++	if (!atomic_xchg(&logged, 1))
+ 		sde_encoder_phys_vid_log_state(phys_enc, "first frame");
+ 	rc = ctl->ops.wait_reset_status(ctl);
+ 	if (rc) {
+diff --git a/qcom/opensource/display-drivers/msm/sde/sde_kms.c b/qcom/opensource/display-drivers/msm/sde/sde_kms.c
+index 2433b99..9191156 100644
+--- a/qcom/opensource/display-drivers/msm/sde/sde_kms.c
++++ b/qcom/opensource/display-drivers/msm/sde/sde_kms.c
+@@ -122,6 +122,95 @@ static const char * const iommu_ports[] = {
+  */
+ static bool sdecustom = true;
+ module_param(sdecustom, bool, 0400);
++
++/*
++ * Taking over the running boot splash sometimes leaves the controller stuck in reset. With this
++ * set, the splash is stopped when the driver starts and the first frame powers the panel up from
++ * zero, at the cost of a black screen until then. Off by default.
++ */
++static bool marble_no_splash;
++module_param(marble_no_splash, bool, 0400);
++static bool marble_splash_closed;
++
++static struct sde_hw_ctl *marble_splash_ctl(struct sde_kms *sde_kms, u32 idx)
++{
++	struct sde_rm_hw_iter iter;
++
++	sde_rm_init_hw_iter(&iter, 0, SDE_HW_BLK_CTL);
++	while (sde_rm_get_hw(&sde_kms->rm, &iter))
++		if (to_sde_hw_ctl(iter.hw)->idx == idx)
++			return to_sde_hw_ctl(iter.hw);
++	return NULL;
++}
++
++/*
++ * Stop what the bootloader left running on this display. The power is on, the splash memory is
++ * still mapped and the splash votes are still held. Returns true when the display is stopped, so
++ * the caller can go on as if there had been no splash.
++ */
++static bool marble_close_splash(struct sde_kms *sde_kms, struct sde_splash_display *display)
++{
++	struct sde_hw_ctl *ctl = NULL;
++	struct sde_hw_intf *intf;
++	struct sde_rm_hw_iter iter;
++	struct intf_status status = {0};
++	u32 mask, stopped = 0;
++	int i, wait, rc;
++
++	if (display->ctl_cnt == 1)
++		ctl = marble_splash_ctl(sde_kms, display->ctl_ids[0]);
++	if (!ctl || !ctl->ops.get_ctl_intf || !ctl->ops.reset)
++		return false;
++	mask = ctl->ops.get_ctl_intf(ctl);
++
++	sde_rm_init_hw_iter(&iter, 0, SDE_HW_BLK_INTF);
++	while (sde_rm_get_hw(&sde_kms->rm, &iter)) {
++		intf = to_sde_hw_intf(iter.hw);
++		i = intf->idx - INTF_0;
++		if (!(mask & BIT(i)))
++			continue;
++		if (!intf->ops.enable_timing || !intf->ops.get_status)
++			return false;
++		/* The engine finishes the frame it is in, up to 17 ms at 60 Hz. */
++		intf->ops.enable_timing(intf, 0);
++		for (wait = 0; wait < 50; wait++) {
++			intf->ops.get_status(intf, &status);
++			if (!status.is_en)
++				break;
++			usleep_range(1000, 1100);
++		}
++		pr_info("marble-splash intf %d: running %d after %d ms\n", i, status.is_en, wait);
++		if (status.is_en) {
++			intf->ops.enable_timing(intf, 1);
++			return false;
++		}
++		stopped |= BIT(i);
++	}
++	if (!stopped)
++		return false;
++
++	/* The image is gone from here on. A failed reset is left to the power cycle that follows. */
++	rc = ctl->ops.reset(ctl);
++	pr_info("marble-splash closed: ctl %d intf %x reset rc %d\n", ctl->idx, mask, rc);
++	marble_splash_closed = true;
++	return true;
++}
++
++/* A mask of 0 means that the hardware lost its state, so the power was really off. */
++static void marble_splash_power_back(struct sde_kms *sde_kms)
++{
++	static int count;
++	struct sde_rm_hw_iter iter;
++	u32 mask = 0;
++
++	if (!marble_splash_closed || count >= 3)
++		return;
++	sde_rm_init_hw_iter(&iter, 0, SDE_HW_BLK_CTL);
++	while (sde_rm_get_hw(&sde_kms->rm, &iter))
++		if (to_sde_hw_ctl(iter.hw)->ops.get_ctl_intf)
++			mask |= to_sde_hw_ctl(iter.hw)->ops.get_ctl_intf(to_sde_hw_ctl(iter.hw));
++	pr_info("marble-splash power on %d: ctl intf mask %x\n", ++count, mask);
++}
+ MODULE_PARM_DESC(sdecustom, "Enable customizations for sde clients");
+ 
+ static int sde_kms_hw_init(struct msm_kms *kms);
+@@ -4824,6 +4913,7 @@ static void sde_kms_handle_power_event(u32 event_type, void *usr)
+ 	SDE_EVT32_VERBOSE(event_type);
+ 
+ 	if (event_type == SDE_POWER_EVENT_POST_ENABLE) {
++		marble_splash_power_back(sde_kms);
+ 		sde_irq_update(msm_kms, true);
+ 		sde_kms->first_kickoff = true;
+ 
+@@ -5228,6 +5318,9 @@ static int _sde_kms_hw_init_blocks(struct sde_kms *sde_kms,
+ 
+ 		for (i = 0; i < display_count; i++) {
+ 			display = &sde_kms->splash_data.splash_display[i];
++			if (marble_no_splash && !ret && display->cont_splash_enabled &&
++					marble_close_splash(sde_kms, display))
++				display->cont_splash_enabled = false;
+ 			/*
+ 			 * free splash region on resource init failure and
+ 			 * cont-splash disabled case
