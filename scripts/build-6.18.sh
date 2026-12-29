@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Build kernel 6.18, its vendor modules and the marble device tree on a hosted runner.
+# Usage: build-6.18.sh tools|sources|config|kernel|modules|verify
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+source "$root/sources-6.18.env"
+: "${RUNNER_TEMP:?}"
+port="$RUNNER_TEMP/porting"
+tree="$RUNNER_TEMP/marble618"
+out="$tree/out"
+logs="$RUNNER_TEMP/logs"
+dist="$RUNNER_TEMP/dist"
+reference="$tree/diag-v3.25.config"
+export PATH="$RUNNER_TEMP/pahole/bin:$HOME/.cargo/bin:/usr/lib/llvm-$LLVM_MAJOR/bin:$PATH"
+export LIBCLANG_PATH="/usr/lib/llvm-$LLVM_MAJOR/lib"
+export RUSTUP_TOOLCHAIN="$RUST_VERSION"
+export CCACHE_BASEDIR="$tree"
+mkdir -p "$logs"
+
+# run <log name> <command...>: keep the full output in a file, show only what matters.
+run() {
+  local log="$logs/$1.log" start=$SECONDS rc=0
+  shift
+  "$@" > "$log" 2>&1 || rc=$?
+  echo "$(basename "$log" .log): exit $rc, $((SECONDS - start)) s, $(grep -c 'warning:' "$log" || true) warnings"
+  if ((rc)); then
+    grep -nE 'error:|Error [0-9]+|undefined!|No rule|fatal' "$log" | head -40 || true
+    tail -60 "$log"
+    return "$rc"
+  fi
+}
+
+kmake() {
+  make -C "$tree/common" O="$out" ARCH=arm64 LLVM=1 CC="ccache clang" -j"$(nproc)" "$@"
+}
+
+case "${1:?step}" in
+  tools)
+    test "$(clang --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)" = "$LLVM_VERSION"
+    run rustup rustup toolchain install "$RUST_VERSION" --profile minimal --component rust-src,rustfmt
+    run bindgen cargo install --locked --version "$BINDGEN_VERSION" bindgen-cli
+    git clone -q --depth 1 --branch "$PAHOLE_TAG" --recurse-submodules --shallow-submodules \
+      "$PAHOLE_REPO" "$RUNNER_TEMP/dwarves"
+    run pahole-config cmake -S "$RUNNER_TEMP/dwarves" -B "$RUNNER_TEMP/dwarves/build" \
+      -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -D__LIB=lib -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/pahole"
+    run pahole cmake --build "$RUNNER_TEMP/dwarves/build" -j"$(nproc)" --target install
+    clang --version | head -1
+    rustc --version
+    bindgen --version
+    pahole --version
+    ;;
+  sources)
+    git init -q "$port"
+    git -C "$port" fetch -q --depth=1 --no-tags "$PORTING_REPO" "$PORTING_COMMIT"
+    git -C "$port" checkout -q --detach FETCH_HEAD
+    test "$(git -C "$port" rev-parse HEAD)" = "$PORTING_COMMIT"
+    # Fetches the pinned upstreams, applies the patches and compares every tree hash.
+    for try in 1 2 3; do
+      if run "sources-$try" python3 -u "$port/prepare.py" "$tree"; then break; fi
+      rm -rf "$tree"
+      test "$try" != 3
+      sleep 30
+    done
+    ;;
+  config)
+    mkdir -p "$out"
+    cp "$reference" "$out/.config"
+    run config kmake olddefconfig
+    python3 -I "$root/scripts/check_618.py" config "$reference" "$out/.config"
+    kmake -s kernelrelease
+    ;;
+  kernel)
+    run image kmake Image vmlinux
+    run intree kmake modules marble/ukee.dtb \
+      marble/marble-sm7475-pm8008-overlay.dtbo marble/marble-sm7475-pm8008-diag.dtbo
+    ;;
+  modules)
+    # One group at a time: each one links against the symbols of the groups before it.
+    for index in $(python3 -I "$root/scripts/ext_618.py" "$tree" order); do
+      mapfile -t args < <(python3 -I "$root/scripts/ext_618.py" "$tree" "$index")
+      run "ext-$(printf %02d "$index")-$(basename "${args[0]}")" kmake "${args[@]}" modules
+    done
+    ;;
+  verify)
+    mkdir -p "$dist"
+    cp "$out/arch/arm64/boot/Image" "$out/.config" "$out/System.map" "$dist/"
+    cp "$out"/arch/arm64/boot/dts/marble/*.dtb* "$dist/"
+    cp "$out/certs/signing_key.x509" "$dist/"
+    python3 -I "$root/scripts/check_618.py" modules "$tree" "$dist" | tee "$dist/report.txt"
+    ;;
+  *) echo "unknown step: $1" >&2; exit 2 ;;
+esac
