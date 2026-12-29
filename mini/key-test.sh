@@ -10,7 +10,7 @@ out=/tmp/keys
 log=$out/log.txt
 lib=/vendor/lib64/librpmb.so
 trace=/sys/kernel/tracing
-services='qseecomd|keymint-service|keystore2'
+services='qseecomd|keymint-service|keymaster@|keystore2'
 [ -e $out ] && { echo "already ran"; exit 1; }
 mkdir -p $out
 up() { cut -d. -f1 /proc/uptime; }
@@ -19,7 +19,7 @@ alive() { ps -A -o NAME,ARGS | grep -v grep | grep -E "$1" > /dev/null; }
 
 finish() { # result
   result=$1
-  for s in keystore2 keymint-qti qseecomd; do setprop ctl.stop $s; done
+  for s in keystore2 keymint-qti keymaster-4-1-qti qseecomd; do setprop ctl.stop $s; done
   for i in 1 2 3 4 5; do alive "$services" || break; sleep 1; done
   echo 0 > $trace/tracing_on
   cat $trace/trace > $out/trace.txt
@@ -59,10 +59,18 @@ done
 grep -qE ' /(data|metadata|persist|mnt/vendor/persist) (f2fs|ext4) ' /proc/mounts && fail "a data partition is mounted"
 [ "$(sha256sum < $lib | cut -c1-64)" = "$(cat /key-test.sha)" ] || fail "wrong librpmb.so"
 [ "$(find / -xdev -name 'librpmb.so' 2> /dev/null | wc -l)" = 1 ] || fail "more than one librpmb.so"
-alive 'qseecomd|keymint|gatekeeper|weaver|keystore2' && fail "a key service is already running"
+alive 'qseecomd|keymint|keymaster@|gatekeeper|weaver|keystore2' && fail "a key service is already running"
 # 2. The recovery program must be gone.
 setprop ctl.stop recovery
 wait_for 10 "recovery program stopped" eval '! alive "/system/bin/recovery|^recovery"'
+# While starting, it replaced the Android version with the SDK number. KeyMint reads these.
+for p in ro.build.version.release ro.build.version.security_patch ro.vendor.build.security_patch; do
+  want=$(grep "^$p=" /prop.default | cut -d= -f2)
+  [ -n "$want" ] || fail "$p is not in the image"
+  prop_is $p "$want" || { say "$p was $(getprop $p)"; resetprop $p "$want"; }
+  prop_is $p "$want" || fail "$p is $(getprop $p), not $want"
+done
+say "Android $(getprop ro.build.version.release) $(getprop ro.build.version.security_patch)"
 # 3. Count, and let the kernel list every command to the secure storage.
 first=$(/rpmb-counter 2>&1) || fail "counter: $first"
 [ "$(/rpmb-counter 2>&1)" = "$first" ] || fail "the counter does not read the same twice"
@@ -74,6 +82,7 @@ echo 1 > $trace/events/scsi/scsi_dispatch_cmd_start/enable
 echo > $trace/trace
 echo 1 > $trace/tracing_on
 # 4. The daemon that lends the chip its storage.
+setprop vendor.sys.listeners.registered false
 setprop ctl.start qseecomd
 wait_for 15 "listeners registered" prop_is vendor.sys.listeners.registered true
 pid=$(pidof qseecomd)
@@ -82,9 +91,12 @@ for p in $pid; do
   grep -o '/[^ ]*librpmb[^ ]*' /proc/$p/maps
 done | sort -u > $out/maps.txt
 [ "$(cat $out/maps.txt)" = $lib ] || fail "qseecomd uses $(cat $out/maps.txt)"
-# 5. KeyMint, then keystore with an empty database in RAM.
+# 5. Both services, as the recovery does: its manifest lists Keymaster 4.1 too, and keystore waits
+# for everything in there. Then keystore with an empty database in RAM.
+setprop ctl.start keymaster-4-1-qti
 setprop ctl.start keymint-qti
 sleep 3
+alive keymaster@ || fail "Keymaster died"
 alive keymint-service || fail "KeyMint died"
 alive 'gatekeeper|weaver|/system/bin/recovery' && fail "a forbidden program is running"
 mkdir -p /tmp/misc/keystore
