@@ -9,6 +9,12 @@ usb_details() {
   head -n 25 /proc/marble_usb 2> /dev/null | cut -c1-300 | while read -r l; do say "usb: $l"; done
 }
 say "kernel $(uname -r), cores $(cat /sys/devices/system/cpu/online), modules $(cat /proc/modules | wc -l)"
+# The first start of ADB can fail because init restarts it at once. Normally the recovery program
+# sets up USB again a few seconds later.
+if [ -z "$(getprop init.svc.recovery)" ]; then
+  sleep 5
+  setprop sys.usb.config none; sleep 2; setprop sys.usb.config adb
+fi
 retried=0
 was=
 while :; do

@@ -8,7 +8,8 @@ Usage: recovery_test.py ROM_BOOT RECOVERY IMAGE MINI_BOOT EXTRA_KO_DIR OUT [KEY_
   ROM_BOOT   header to keep (OS version and patch level must match the installed Android)
   MINI_BOOT  image from mini/build.sh, for its init program. With "-" the recovery starts
              directly and with its own USB setup, for a kernel that is known to work.
-  KEY_TOOLS  directory with rpmb-counter: adds mini/key-test.sh and a librpmb.so that cannot write
+  KEY_TOOLS  directory with rpmb-counter: adds mini/key-test.sh and a librpmb.so that cannot write.
+             The recovery program itself is not started then.
 """
 from pathlib import Path
 import hashlib
@@ -115,6 +116,13 @@ if keys:
         props, count = re.subn(rf"(?m)^{re.escape(name)}=.*$", f"{name}={value}", props)
         if count != 1:
             raise SystemExit(f"{name} not found once")
+    # The test stops the recovery program anyway. Without it nothing takes over the screen from the
+    # bootloader, which sometimes makes the display driver panic on 6.18.
+    service = text("init.recovery.service.rc")
+    if service.count("service recovery /system/bin/recovery\n") != 1:
+        raise SystemExit("unexpected init.recovery.service.rc")
+    service = service.replace("service recovery /system/bin/recovery\n",
+                              "service recovery /system/bin/recovery\n    disabled\n")
     library = "vendor/lib64/librpmb.so"
     locked = runpy.run_path(str(root / "scripts/rpmb_readonly.py"), run_name="library")["patch"](files[library][1])
     # Gatekeeper can clear the record of the PIN, so its service is not in this image. The client
@@ -129,6 +137,7 @@ if keys:
     if "gatekeeper" in code(body):
         raise SystemExit("gatekeeper is left")
     add |= {"prop.default": (files["prop.default"][0], props.encode()),
+            "init.recovery.service.rc": (files["init.recovery.service.rc"][0], service.encode()),
             library: (files[library][0], locked),
             "init.recovery.qcom_decrypt.fbe.rc": (files["init.recovery.qcom_decrypt.fbe.rc"][0], body.encode()),
             "first_stage_ramdisk/fstab.qcom": (0o100644, b"# Test image: nothing to mount.\n"),
