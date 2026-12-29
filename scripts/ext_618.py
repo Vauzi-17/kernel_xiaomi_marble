@@ -24,7 +24,7 @@ built = [tree / f"out/ext/{i}/Module.symvers" for i in ORDER[:ORDER.index(index)
 print(f"M={tree / 'modules' / group['path']}")
 print(f"MO={tree / f'out/ext/{index}'}")
 print(f"KERNEL_SRC={tree / 'common'}")
-print("KBUILD_EXTRA_SYMBOLS=" + " ".join(str(f) for f in built if f.stat().st_size))
+print("KBUILD_EXTRA_SYMBOLS=" + " ".join(str(f) for f in built if f.is_file() and f.stat().st_size))
 for arg in group["command"]:
     if "=" in arg and not arg.startswith(("M=", "MO=", "O=", "ARCH=", "LLVM", "KERNEL_SRC=", "KBUILD_EXTRA_SYMBOLS=")):
         print(arg.replace("<MODULES_SRC>", str(tree / "modules")).replace("<KERNEL_SRC>", str(tree / "common")))

@@ -14,7 +14,8 @@ reference="$tree/diag-v3.25.config"
 export PATH="$RUNNER_TEMP/pahole/bin:$HOME/.cargo/bin:/usr/lib/llvm-$LLVM_MAJOR/bin:$PATH"
 export LIBCLANG_PATH="/usr/lib/llvm-$LLVM_MAJOR/lib"
 export RUSTUP_TOOLCHAIN="$RUST_VERSION"
-export CCACHE_BASEDIR="$tree"
+# No CCACHE_BASEDIR: it resolves symlinked sources such as qcom/waipio/pinctrl-waipio.c, which then
+# pick up the wrong "pinctrl-msm.h". The runner paths never change, so it is not needed.
 mkdir -p "$logs"
 
 # run <log name> <command...>: keep the full output in a file, show only what matters.
@@ -71,15 +72,23 @@ case "${1:?step}" in
     ;;
   kernel)
     run image kmake Image vmlinux
-    run intree kmake modules marble/ukee.dtb \
+    # -k: report every broken driver in one run instead of one per run.
+    run intree kmake -k modules marble/ukee.dtb \
       marble/marble-sm7475-pm8008-overlay.dtbo marble/marble-sm7475-pm8008-diag.dtbo
     ;;
   modules)
     # One group at a time: each one links against the symbols of the groups before it.
+    # A failed group does not stop the others, so one run shows every problem.
+    failed=()
     for index in $(python3 -I "$root/scripts/ext_618.py" "$tree" order); do
       mapfile -t args < <(python3 -I "$root/scripts/ext_618.py" "$tree" "$index")
-      run "ext-$(printf %02d "$index")-$(basename "${args[0]}")" kmake "${args[@]}" modules
+      name="ext-$(printf %02d "$index")-$(basename "${args[0]}")"
+      run "$name" kmake "${args[@]}" modules || failed+=("$name")
     done
+    if ((${#failed[@]})); then
+      echo "failed groups: ${failed[*]}"
+      exit 1
+    fi
     ;;
   verify)
     mkdir -p "$dist"
