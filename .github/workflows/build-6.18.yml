@@ -13,6 +13,8 @@ on:
       - scripts/ext_618.py
       - configs/*6.18*
       - patches/6.18/**
+      - patches/drivers/**
+      - patches/devicetree/**
 
 permissions:
   contents: read

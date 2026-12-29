@@ -62,10 +62,20 @@ case "${1:?step}" in
       test "$try" != 3
       sleep 30
     done
+    # The same fixes as on 6.6. The reference tree hashes are checked above, before these.
+    for p in drivers/kgsl-gen7-ahb-cntl drivers/sde-scaler-v2-old-hal; do
+      (cd "$tree/modules" && git apply --verbose "$root/patches/$p.patch")
+    done
+    for p in devicetree/gpu-levels-ddr-boost; do
+      (cd "$tree/devicetrees" && git apply --verbose "$root/patches/$p.patch")
+    done
+    grep -q GEN7_CP_AHB_CNTL "$tree/modules/qcom/opensource/graphics-kernel/adreno_gen7.c"
+    grep -q 'qcom,gpu-freq = <591000000>' "$tree/devicetrees/qcom/ukee.dtsi"
     ;;
   config)
     mkdir -p "$out"
     cp "$reference" "$out/.config"
+    "$tree/common/scripts/config" --file "$out/.config" --set-str LOCALVERSION "-Vauzi"
     run config kmake olddefconfig
     python3 -I "$root/scripts/check_618.py" config "$reference" "$out/.config"
     kmake -s kernelrelease
