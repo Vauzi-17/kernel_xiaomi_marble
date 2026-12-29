@@ -1,0 +1,18 @@
+--- a/drivers/iommu/arm/arm-smmu/waipio/arm-smmu.c
++++ b/drivers/iommu/arm/arm-smmu/waipio/arm-smmu.c
+@@ -2315,6 +2315,15 @@
+ 		return 0;
+ 
+ 	ret = ops->unmap_pages(ops, iova, pgsize, pgcount, gather);
++	/*
++	 * The Qualcomm page tables only set deferred_flush and leave the gather
++	 * empty. The core no longer calls ->iotlb_sync for an empty gather, so
++	 * the TLB would keep the old addresses and devices would read and write
++	 * pages that are already freed. The fast page tables flush by themselves.
++	 */
++	if (ret && gather && !iommu_iotlb_gather_queued(gather) &&
++	    !smmu_domain->mapping_cfg.fast)
++		iommu_iotlb_gather_add_range(gather, iova, ret);
+ 	if (ret)
+ 		trace_unmap_pages(smmu_domain, iova, pgsize, pgcount);
+ 

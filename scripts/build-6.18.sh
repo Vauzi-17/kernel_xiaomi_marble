@@ -78,7 +78,7 @@ case "${1:?step}" in
     for p in devicetree/gpu-levels-ddr-boost; do
       (cd "$tree/devicetrees" && git apply --verbose "$root/patches/$p.patch")
     done
-    for p in ufs-keep-gdsc-on mtdoops-16mib; do
+    for p in ufs-keep-gdsc-on mtdoops-16mib smmu-flush-after-unmap; do
       (cd "$tree/common" && git apply --verbose "$root/patches/6.18/$p.patch")
     done
     ! grep -q 'caps |= UFSHCD_CAP_AGGR_POWER_COLLAPSE' "$tree/common/drivers/ufs/host/ufs-qcom.c" || exit 1
