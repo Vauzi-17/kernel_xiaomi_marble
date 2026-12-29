@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build kernel 6.18, its vendor modules and the marble device tree on a hosted runner.
-# Usage: build-6.18.sh tools|sources|config|kernel|modules|verify
+# Usage: build-6.18.sh prepare|tools|sources|config|kernel|modules|verify
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 source "$root/sources-6.18.env"
@@ -36,6 +36,15 @@ kmake() {
 }
 
 case "${1:?step}" in
+  prepare)
+    # Independent of each other, so run both at once and report every failure.
+    bash "$0" tools & tools=$!
+    bash "$0" sources & sources=$!
+    rc=0
+    wait "$tools" || rc=$?
+    wait "$sources" || rc=$?
+    exit "$rc"
+    ;;
   tools)
     test "$(clang --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)" = "$LLVM_VERSION"
     run rustup rustup toolchain install "$RUST_VERSION" --profile minimal --component rust-src,rustfmt
@@ -86,9 +95,9 @@ case "${1:?step}" in
     kmake -s kernelrelease
     ;;
   kernel)
-    run image kmake Image vmlinux
+    # One make call, so the drivers compile while vmlinux is being linked.
     # -k: report every broken driver in one run instead of one per run.
-    run intree kmake -k modules marble/ukee.dtb \
+    run kernel kmake -k Image vmlinux modules marble/ukee.dtb \
       marble/marble-sm7475-pm8008-overlay.dtbo marble/marble-sm7475-pm8008-diag.dtbo
     ;;
   modules)

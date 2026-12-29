@@ -40,10 +40,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Free disk space and add swap
+      # Swap and build together take about 25 GB. Deleting preinstalled software takes up to two minutes,
+      # so only do it when the runner really is short of space.
+      - name: Add swap
         timeout-minutes: 8
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          if (($(df --output=avail -BG "$RUNNER_TEMP" | tail -1 | tr -dc 0-9) < 45)); then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          fi
           sudo fallocate -l 12G "$RUNNER_TEMP/swap"
           sudo chmod 600 "$RUNNER_TEMP/swap"
           sudo mkswap "$RUNNER_TEMP/swap" > /dev/null
@@ -83,11 +87,8 @@ jobs:
             ccache-6.18-${{ hashFiles('sources-6.18.env') }}-
             ccache-6.18-
 
-      - name: Install Rust, bindgen and pahole
-        run: bash scripts/build-6.18.sh tools
-
-      - name: Fetch sources
-        run: bash scripts/build-6.18.sh sources
+      - name: Install Rust, bindgen and pahole, fetch sources
+        run: bash scripts/build-6.18.sh prepare
 
       - name: Configure
         run: bash scripts/build-6.18.sh config
