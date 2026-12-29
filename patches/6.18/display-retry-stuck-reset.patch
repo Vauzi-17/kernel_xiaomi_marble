@@ -1,0 +1,75 @@
+diff --git a/qcom/opensource/display-drivers/msm/sde/sde_encoder_phys_vid.c b/qcom/opensource/display-drivers/msm/sde/sde_encoder_phys_vid.c
+index 2a25f97..8be28d1 100644
+--- a/qcom/opensource/display-drivers/msm/sde/sde_encoder_phys_vid.c
++++ b/qcom/opensource/display-drivers/msm/sde/sde_encoder_phys_vid.c
+@@ -1034,6 +1034,28 @@ static int sde_encoder_phys_vid_wait_for_vblank_no_notify(
+ 	return _sde_encoder_phys_vid_wait_for_vblank(phys_enc, false);
+ }
+ 
++/* Failed kickoffs in a row that may go through the driver's own reset before it panics. */
++#define VID_RESET_RETRIES 3
++
++/* State of the controller and the timing engine, twice, to see whether lines are moving. */
++static void sde_encoder_phys_vid_log_state(struct sde_encoder_phys *phys_enc, const char *when)
++{
++	struct sde_hw_ctl *ctl = phys_enc->hw_ctl;
++	struct sde_hw_intf *intf = phys_enc->hw_intf;
++	struct intf_status a = {0}, b = {0};
++
++	if (!intf || !intf->ops.get_status)
++		return;
++	intf->ops.get_status(intf, &a);
++	usleep_range(2000, 2500);
++	intf->ops.get_status(intf, &b);
++	pr_info("marble-vid %s: ctl %d reset %x flush %x intf en %d frame %u line %u -> frame %u line %u, splash %d\n",
++		when, ctl->idx, ctl->ops.get_reset ? ctl->ops.get_reset(ctl) : 0,
++		ctl->ops.get_flush_register ? ctl->ops.get_flush_register(ctl) : 0,
++		a.is_en, a.frame_count, a.line_count, b.frame_count, b.line_count,
++		phys_enc->cont_splash_enabled);
++}
++
+ static int sde_encoder_phys_vid_prepare_for_kickoff(
+ 		struct sde_encoder_phys *phys_enc,
+ 		struct sde_encoder_kickoff_params *params)
+@@ -1062,12 +1084,15 @@ static int sde_encoder_phys_vid_prepare_for_kickoff(
+ 	 * hw supports hardware initiated ctl reset, so before we kickoff a new
+ 	 * frame, need to check and wait for hw initiated ctl reset completion
+ 	 */
++	if (phys_enc->cont_splash_enabled)
++		sde_encoder_phys_vid_log_state(phys_enc, "first frame");
+ 	rc = ctl->ops.wait_reset_status(ctl);
+ 	if (rc) {
+ 		SDE_ERROR_VIDENC(vid_enc, "ctl %d reset failure: %d\n",
+ 				ctl->idx, rc);
+ 
+ 		++vid_enc->error_count;
++		sde_encoder_phys_vid_log_state(phys_enc, "reset stuck");
+ 
+ 		/* to avoid flooding, only log first time, and "dead" time */
+ 		if (vid_enc->error_count == 1) {
+@@ -1091,12 +1116,14 @@ static int sde_encoder_phys_vid_prepare_for_kickoff(
+ 
+ 		/*
+ 		 * if the recovery event is registered by user, don't panic
+-		 * trigger panic on first timeout if no listener registered
++		 * trigger panic if no listener registered, but only after the reset
++		 * requested below had its chance: the first frame after the boot
++		 * splash sometimes finds the controller stuck in reset.
+ 		 */
+ 		if (recovery_events)
+ 			sde_connector_event_notify(conn, DRM_EVENT_SDE_HW_RECOVERY,
+ 					sizeof(uint8_t), SDE_RECOVERY_CAPTURE);
+-		else
++		else if (vid_enc->error_count > VID_RESET_RETRIES)
+ 			SDE_DBG_DUMP(0x0, "panic");
+ 
+ 		/* request a ctl reset before the next flush */
+@@ -1107,6 +1134,8 @@ static int sde_encoder_phys_vid_prepare_for_kickoff(
+ 					DRM_EVENT_SDE_HW_RECOVERY,
+ 					sizeof(uint8_t),
+ 					SDE_RECOVERY_SUCCESS);
++		if (vid_enc->error_count)
++			sde_encoder_phys_vid_log_state(phys_enc, "reset recovered");
+ 		vid_enc->error_count = 0;
+ 	}
+ 
