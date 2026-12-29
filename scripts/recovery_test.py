@@ -34,7 +34,11 @@ text = lambda name: files[name][1].decode()
 code = lambda body: "\n".join(x for x in body.split("\n") if not x.lstrip().startswith("#"))
 
 # No ROM partition either: the recovery takes /data from the fstab it finds on /vendor.
-fstab = "# Test image: nothing to mount.\n/dev/block/bootdevice/by-name/boot /boot emmc defaults slotselect\n"
+# The recovery crashes at start when it knows no /data at all, so it gets one on a device that
+# does not exist.
+NO_DATA = "/dev/block/by-name/nodata /data ext4 ro defaults\n"
+fstab = ("# Test image: nothing to mount.\n"
+         "/dev/block/bootdevice/by-name/boot /boot emmc defaults slotselect\n" + NO_DATA)
 flags = "\n".join(x for x in text("system/etc/twrp.flags").split("\n")
                   if x.startswith("#") or not re.search(PRIVATE + "|mapper|^/mi_ext", x))
 rc = text("init.recovery.qcom.rc")
@@ -83,7 +87,7 @@ security = {name: untriggered(name, trigger) for name, trigger in (
 new = {"system/etc/recovery.fstab": fstab, "system/etc/twrp.flags": flags, "init.recovery.qcom.rc": rc,
        "init.recovery.usb.rc": usb} | security
 for name in ("system/etc/recovery.fstab", "system/etc/twrp.flags"):
-    if re.search(PRIVATE + "|formattable", code(new[name])):
+    if re.search(PRIVATE + "|formattable", code(new[name].replace(NO_DATA, ""))):
         raise SystemExit(f"{name} still refers to user data")
 if any(re.search(r"(?m)^\s*(start|class_start|install_keyring)\b", body) for body in security.values()):
     raise SystemExit("a decryption trigger is left")
