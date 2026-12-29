@@ -4,18 +4,22 @@
 The recovery's own files stay as they are. A second archive, unpacked after the first one,
 replaces its mount tables, drops the decryption triggers and adds the guard from mini/.
 
-Usage: recovery_test.py ROM_BOOT RECOVERY IMAGE MINI_BOOT EXTRA_KO_DIR OUT
+Usage: recovery_test.py ROM_BOOT RECOVERY IMAGE MINI_BOOT EXTRA_KO_DIR OUT [KEY_TOOLS]
   ROM_BOOT   header to keep (OS version and patch level must match the installed Android)
-  MINI_BOOT  image from mini/build.sh, for its init program
+  MINI_BOOT  image from mini/build.sh, for its init program. With "-" the recovery starts
+             directly and with its own USB setup, for a kernel that is known to work.
+  KEY_TOOLS  directory with rpmb-counter: adds mini/key-test.sh and a librpmb.so that cannot write
 """
 from pathlib import Path
+import hashlib
 import re
 import runpy
 import struct
 import sys
 
 root = Path(__file__).resolve().parents[1]
-rom, recovery, kernel, mini, extra, out = (Path(x) for x in sys.argv[1:])
+rom, recovery, kernel, mini, extra, out = (Path(x) for x in sys.argv[1:7])
+keys = Path(sys.argv[7]) if len(sys.argv) > 7 else None
 sys.argv = ["vboot_tool.py"]
 tool = runpy.run_path(str(root / "scripts/vboot_tool.py"), run_name="library")
 PRIVATE = r"userdata|metadata|misc|persist|/frp|by-name/frp|rescue|/data|modemst|\bfsg\b|\bfsc\b|/efs"
@@ -71,7 +75,6 @@ bounce = f"    write {node} idle\n    wait /sys/class/udc/${{ro.boot.usbcontroll
 if usb.count(bounce) != 1 or usb.count(",no_disconnect=1\n") != 3:
     raise SystemExit("unexpected init.recovery.usb.rc")
 usb = usb.replace(bounce, "").replace(",no_disconnect=1\n", ",no_disconnect=1,prefer_linear=1\n")
-boot = tool["cpio_read"](tool["lz4_unpack"](ramdisk(mini)))
 
 
 def untriggered(name, trigger):
@@ -92,10 +95,46 @@ for name in ("system/etc/recovery.fstab", "system/etc/twrp.flags"):
 if any(re.search(r"(?m)^\s*(start|class_start|install_keyring)\b", body) for body in security.values()):
     raise SystemExit("a decryption trigger is left")
 add = {name: (files[name][0], body.encode()) for name, body in new.items()}
-add |= {"init": (0o100750, boot["init"][1]), "init.android": files["init"], "extra": (0o40755, b""),
-        "guard.sh": (0o100755, (root / "mini/recovery-guard.sh").read_bytes()),
+add |= {"guard.sh": (0o100755, (root / "mini/recovery-guard.sh").read_bytes()),
         "report.sh": (0o100755, (root / "mini/recovery-report.sh").read_bytes())}
-add |= {f"extra/{n}": (0o100644, (extra / n).read_bytes()) for n in ("block2mtd.ko", "mtdoops.ko")}
+if str(mini) == "-":
+    add["init.recovery.usb.rc"] = files["init.recovery.usb.rc"]
+    add["init.recovery.qcom.rc"] = (add["init.recovery.qcom.rc"][0], rc.replace("    start test-log\n", "").encode())
+else:
+    boot = tool["cpio_read"](tool["lz4_unpack"](ramdisk(mini)))
+    add |= {"init": (0o100750, boot["init"][1]), "init.android": files["init"], "extra": (0o40755, b"")}
+    add |= {f"extra/{n}": (0o100644, (extra / n).read_bytes()) for n in ("block2mtd.ko", "mtdoops.ko")}
+if keys:
+    # The real versions, so that the security chip sees the same ones as with the installed Android.
+    # Header: 7 bits each for a.b.c, then years since 2000 (7 bits) and month (4 bits).
+    version = struct.unpack_from("<I", rom.read_bytes(), 16)[0]
+    release, patch = version >> 25, f"{2000 + (version >> 4 & 127)}-{version & 15:02}-01"
+    props = text("prop.default")
+    for name, value in (("ro.build.version.release", release), ("ro.build.version.security_patch", patch),
+                        ("ro.vendor.build.security_patch", patch)):
+        props, count = re.subn(rf"(?m)^{re.escape(name)}=.*$", f"{name}={value}", props)
+        if count != 1:
+            raise SystemExit(f"{name} not found once")
+    library = "vendor/lib64/librpmb.so"
+    locked = runpy.run_path(str(root / "scripts/rpmb_readonly.py"), run_name="library")["patch"](files[library][1])
+    # Gatekeeper can clear the record of the PIN, so its service is not in this image. The client
+    # libraries stay, the recovery program is linked against them.
+    for name in ("system/bin/android.hardware.gatekeeper@1.0-service-qti",
+                 "vendor/lib64/hw/android.hardware.gatekeeper@1.0-impl-qti.so"):
+        if name not in files:
+            raise SystemExit(f"{name} not found")
+        add[name] = (0o100644, b"")
+    body = security["init.recovery.qcom_decrypt.fbe.rc"]
+    body = re.sub(r"(?m)^service (?:gatekeeper|keystore).*\n(?:[ \t]+.*\n)*", "", body)
+    if "gatekeeper" in code(body):
+        raise SystemExit("gatekeeper is left")
+    add |= {"prop.default": (files["prop.default"][0], props.encode()),
+            library: (files[library][0], locked),
+            "init.recovery.qcom_decrypt.fbe.rc": (files["init.recovery.qcom_decrypt.fbe.rc"][0], body.encode()),
+            "first_stage_ramdisk/fstab.qcom": (0o100644, b"# Test image: nothing to mount.\n"),
+            "key-test.sh": (0o100755, (root / "mini/key-test.sh").read_bytes()),
+            "key-test.sha": (0o100644, hashlib.sha256(locked).hexdigest().encode() + b"\n"),
+            "rpmb-counter": (0o100755, (keys / "rpmb-counter").read_bytes())}
 full = old + tool["lz4_pack"](tool["cpio_write"](add))
 
 image, head = kernel.read_bytes(), bytearray(rom.read_bytes()[:4096])
