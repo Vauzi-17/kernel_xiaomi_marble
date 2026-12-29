@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Assemble a kernel 6.6 vendor_boot (header v4) from the ROM's own vendor_boot.
+"""Assemble a kernel 6.6 or 6.18 vendor_boot (header v4) from the ROM's own vendor_boot.
 
 The ROM's platform ramdisk and bootconfig are kept byte for byte. Only the "dlkm"
 ramdisk (modules), the DTB and the command line are replaced.
 
 Usage: vboot_tool.py info IMAGE
        vboot_tool.py unpack IMAGE DIR
-       vboot_tool.py build ROM_IMAGE MODULE_DIR UKEE.dtb OUT [--fstab FILE] [--size BYTES]
+       vboot_tool.py build ROM_IMAGE MODULE_DIR UKEE.dtb OUT [--fstab FILE] [--size BYTES] [--lists DIR]
        vboot_tool.py selftest ROM_IMAGE
        vboot_tool.py boot ROM_BOOT IMAGE OUT [--ramdisk DIR | --add DIR] [--cmdline TEXT]
 """
@@ -168,7 +168,7 @@ def module_index(modules):
 def build(args):
     boot = VendorBoot(Path(args.rom).read_bytes())
     found = {p.name: p for p in Path(args.modules).rglob("*.ko")}
-    read = lambda name: [x for x in (LISTS / name).read_text().split("\n") if x and not x.startswith("#")]
+    read = lambda name: [x for x in (args.lists / name).read_text().split("\n") if x and not x.startswith("#")]
     first, recovery = read("modules.load.vendor_boot"), read("modules.load.recovery")
     wanted = sorted({Path(x).name for x in first + recovery})
     absent = [x for x in wanted if x not in found]
@@ -183,7 +183,7 @@ def build(args):
     for name, body in (("modules.load", lines(first)), ("modules.load.recovery", lines(recovery)),
                        ("modules.dep", dep.encode()), ("modules.alias", alias.encode()),
                        ("modules.softdep", soft.encode()),
-                       ("modules.blocklist", (LISTS / "modules.blocklist").read_bytes())):
+                       ("modules.blocklist", (args.lists / "modules.blocklist").read_bytes())):
         files[base + name] = (0o100644, body)
     if args.fstab:
         files["first_stage_ramdisk"] = (0o40755, b"")
@@ -293,6 +293,7 @@ if __name__ == "__main__":
     for name in ("rom", "modules", "dtb", "out"):
         p.add_argument(name)
     p.add_argument("--fstab")
+    p.add_argument("--lists", type=Path, default=LISTS)
     p.add_argument("--size", type=int, default=100663296)
     p.set_defaults(run=build)
     args = parser.parse_args()

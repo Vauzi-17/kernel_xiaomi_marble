@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Tiny init for the first 6.6 boots on marble: load modules, open a shell on USB serial.
+ * Tiny init for the first 6.6 and 6.18 boots on marble: load modules, open a shell on USB serial.
  *
- * It never mounts a partition. The only thing written to storage is the kernel log, by
- * mtdoops, into the phone's own `oops` partition. If nobody creates /keep within
+ * It never mounts a partition. The only thing written to storage is the kernel log, into the
+ * phone's own `oops` partition. If nobody creates /keep within
  * TIME_LIMIT seconds the phone goes back to fastboot by itself.
  */
 #define _GNU_SOURCE
@@ -472,9 +472,14 @@ int main(int argc, char **argv)
 			usleep(100000);
 	}
 	start_oops_log();
-	if (!access(ANDROID_INIT, X_OK)) {
-		stream_log();
+	stream_log();
+	if (!access(ANDROID_INIT, X_OK))
 		start_android(argv);
+	/* USB may not work, so the checks also run on their own and end up in the kernel log. */
+	if (!access("/report.sh", R_OK) && fork() == 0) {
+		setenv("PATH", "/bin", 1);
+		execl("/bin/busybox", "sh", "/report.sh", NULL);
+		_exit(1);
 	}
 	start_usb();
 	say("up after %ld s", uptime());

@@ -14,6 +14,7 @@ native() { command -v cygpath > /dev/null && cygpath -m "$1" || echo "$1"; }
 cp "$dir/init" "$dir/bin/fastboot"
 cp "$busybox" "$dir/bin/busybox"
 grep -v "^#" "$here/usb.load" > "$dir/usb.load"
+cp "$here/report.sh" "$dir/"
 cp "$extra"/{block2mtd,mtdoops}.ko "$dir/extra/"
 python "$(native "$here/../scripts/vboot_tool.py")" boot "$rom" "$image" "$out" \
   --ramdisk "$(native "$dir")" --cmdline "panic=10"
