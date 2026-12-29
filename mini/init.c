@@ -368,19 +368,17 @@ static long uptime(void)
 }
 
 /*
- * mtdoops cannot write during a panic, so also copy the kernel log to the last record of the
- * `oops` partition all the time. Runs as a child process until the phone restarts.
+ * mtdoops cannot write during a panic, so also copy the kernel log to one 2 MB record of the
+ * `oops` partition all the time. Runs until the phone restarts or the record is full.
  */
-static void stream_log(void)
+static void stream_log(int record)
 {
 	static char page[4096] __attribute__((aligned(4096)));
 	static char rec[8192 + 1];
-	off_t pos = 7 * 2097152L, end = pos + 2097152L;
+	off_t pos = record * 2097152L, end = pos + 2097152L;
 	int in, out, dirty = 0;
 	size_t used = 8;
 
-	if (!oops_node[0] || fork())
-		return;
 	in = open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 	out = open(oops_node, O_WRONLY | O_DIRECT | O_SYNC | O_CLOEXEC);
 	memset(page, 0xff, 8); /* mtdoops: this record is free */
@@ -444,6 +442,11 @@ int main(int argc, char **argv)
 {
 	pid_t sh = -1;
 
+	if (argc == 3 && !strcmp(argv[1], "stream")) {
+		/* Started again by the recovery, because the first copy ends with the SELinux policy. */
+		snprintf(oops_node, sizeof(oops_node), "%s", argv[2]);
+		stream_log(6);
+	}
 	if (getpid() != 1) {
 		/* Called from the shell as "fastboot". */
 		to_fastboot();
@@ -472,7 +475,8 @@ int main(int argc, char **argv)
 			usleep(100000);
 	}
 	start_oops_log();
-	stream_log();
+	if (oops_node[0] && fork() == 0)
+		stream_log(7);
 	if (!access(ANDROID_INIT, X_OK))
 		start_android(argv);
 	/* USB may not work, so the checks also run on their own and end up in the kernel log. */

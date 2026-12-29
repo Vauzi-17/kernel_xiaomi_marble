@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Put a recovery ramdisk behind a test kernel, without any access to user data.
+
+The recovery's own files stay as they are. A second archive, unpacked after the first one,
+replaces its mount tables, drops the decryption triggers and adds the guard from mini/.
+
+Usage: recovery_test.py ROM_BOOT RECOVERY IMAGE MINI_BOOT EXTRA_KO_DIR OUT
+  ROM_BOOT   header to keep (OS version and patch level must match the installed Android)
+  MINI_BOOT  image from mini/build.sh, for its init program
+"""
+from pathlib import Path
+import re
+import runpy
+import struct
+import sys
+
+root = Path(__file__).resolve().parents[1]
+rom, recovery, kernel, mini, extra, out = (Path(x) for x in sys.argv[1:])
+sys.argv = ["vboot_tool.py"]
+tool = runpy.run_path(str(root / "scripts/vboot_tool.py"), run_name="library")
+PRIVATE = r"userdata|metadata|misc|persist|/frp|by-name/frp|rescue|/data|modemst|\bfsg\b|\bfsc\b|/efs"
+
+
+def ramdisk(path):
+    data = path.read_bytes()
+    size, length = struct.unpack_from("<2I", data, 8)
+    start = 4096 + len(tool["pad"](data[4096:4096 + size], 4096))
+    return data[start:start + length]
+
+
+old = ramdisk(recovery)
+files = tool["cpio_read"](tool["lz4_unpack"](old))
+text = lambda name: files[name][1].decode()
+code = lambda body: "\n".join(x for x in body.split("\n") if not x.lstrip().startswith("#"))
+
+# No ROM partition either: the recovery takes /data from the fstab it finds on /vendor.
+fstab = "# Test image: nothing to mount.\n/dev/block/bootdevice/by-name/boot /boot emmc defaults slotselect\n"
+flags = "\n".join(x for x in text("system/etc/twrp.flags").split("\n")
+                  if x.startswith("#") or not re.search(PRIVATE + "|mapper|^/mi_ext", x))
+rc = text("init.recovery.qcom.rc")
+if rc.count("on fs\n") != 1:
+    raise SystemExit("unexpected init.recovery.qcom.rc")
+rc = rc.replace("on fs\n", """on fs
+    exec u:r:recovery:s0 root root -- /system/bin/sh /guard.sh
+""") + """
+service test-log /init stream /dev/block/by-name/oops
+    user root
+    disabled
+    oneshot
+    seclabel u:r:recovery:s0
+
+service test-report /system/bin/sh /report.sh
+    user root
+    disabled
+    oneshot
+    seclabel u:r:recovery:s0
+
+on boot
+    start test-log
+    start test-report
+"""
+# On 6.18 the USB port must not be switched off and on again, and FunctionFS needs linear buffers
+# (both from the port's own recovery).
+usb = text("init.recovery.usb.rc")
+node = "/sys/bus/platform/devices/${ro.boot.usb.dwc3_msm:-a600000.ssusb}/mode"
+bounce = f"    write {node} idle\n    wait /sys/class/udc/${{ro.boot.usbcontroller}} 0\n"
+if usb.count(bounce) != 1 or usb.count(",no_disconnect=1\n") != 3:
+    raise SystemExit("unexpected init.recovery.usb.rc")
+usb = usb.replace(bounce, "").replace(",no_disconnect=1\n", ",no_disconnect=1,prefer_linear=1\n")
+boot = tool["cpio_read"](tool["lz4_unpack"](ramdisk(mini)))
+
+
+def untriggered(name, trigger):
+    """The same file with its services, but without the blocks that start them."""
+    return re.sub(rf"(?m)^on {trigger}.*\n(?:[ \t]+.*\n)*", "", text(name))
+
+
+security = {name: untriggered(name, trigger) for name, trigger in (
+    ("init.recovery.qcom_decrypt.rc", "property:"),
+    ("init.recovery.qcom_decrypt.fbe.rc", "property:"),
+    ("vendor/etc/init/android.hardware.security.keymint-service-qti.rc", "property:"),
+    ("system/etc/init/keystore2.rc", "late-init"))}
+new = {"system/etc/recovery.fstab": fstab, "system/etc/twrp.flags": flags, "init.recovery.qcom.rc": rc,
+       "init.recovery.usb.rc": usb} | security
+for name in ("system/etc/recovery.fstab", "system/etc/twrp.flags"):
+    if re.search(PRIVATE + "|formattable", code(new[name])):
+        raise SystemExit(f"{name} still refers to user data")
+if any(re.search(r"(?m)^\s*(start|class_start|install_keyring)\b", body) for body in security.values()):
+    raise SystemExit("a decryption trigger is left")
+add = {name: (files[name][0], body.encode()) for name, body in new.items()}
+add |= {"init": (0o100750, boot["init"][1]), "init.android": files["init"], "extra": (0o40755, b""),
+        "guard.sh": (0o100755, (root / "mini/recovery-guard.sh").read_bytes()),
+        "report.sh": (0o100755, (root / "mini/recovery-report.sh").read_bytes())}
+add |= {f"extra/{n}": (0o100644, (extra / n).read_bytes()) for n in ("block2mtd.ko", "mtdoops.ko")}
+full = old + tool["lz4_pack"](tool["cpio_write"](add))
+
+image, head = kernel.read_bytes(), bytearray(rom.read_bytes()[:4096])
+if head[:8] != b"ANDROID!" or image[56:60] != b"ARMd":
+    raise SystemExit("wrong input file")
+struct.pack_into("<2I", head, 8, len(image), len(full))
+struct.pack_into("<1536s", head, 44, b"panic=5 qcom_dload_mode.download_mode=0")
+struct.pack_into("<I", head, 1580, 0)
+out.write_bytes(bytes(head) + tool["pad"](image, 4096) + tool["pad"](full, 4096))
+print(f"{out}: {len(files)} recovery files, {len(add)} replaced or added, ramdisk {len(full)}")
