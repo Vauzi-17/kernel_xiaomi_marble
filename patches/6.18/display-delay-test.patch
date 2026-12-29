@@ -1,0 +1,121 @@
+diff --git a/qcom/opensource/display-drivers/msm/dsi/dsi_drm.c b/qcom/opensource/display-drivers/msm/dsi/dsi_drm.c
+index 188ce9e..264bc16 100644
+--- a/qcom/opensource/display-drivers/msm/dsi/dsi_drm.c
++++ b/qcom/opensource/display-drivers/msm/dsi/dsi_drm.c
+@@ -206,6 +206,8 @@ static void dsi_bridge_pre_enable(struct drm_bridge *bridge)
+ 		return;
+ 	}
+ 
++	marble_delay(MARBLE_DELAY_AFTER_SET_MODE);
++
+ 	if (c_bridge->dsi_mode.dsi_mode_flags &
+ 		(DSI_MODE_FLAG_SEAMLESS | DSI_MODE_FLAG_VRR |
+ 		 DSI_MODE_FLAG_DYN_CLK)) {
+diff --git a/qcom/opensource/display-drivers/msm/msm_atomic.c b/qcom/opensource/display-drivers/msm/msm_atomic.c
+index b6f5f1d..af72e9c 100644
+--- a/qcom/opensource/display-drivers/msm/msm_atomic.c
++++ b/qcom/opensource/display-drivers/msm/msm_atomic.c
+@@ -24,6 +24,7 @@
+ #include "msm_gem.h"
+ #include "msm_kms.h"
+ #include "sde_trace.h"
++#include "sde_dbg.h"
+ #include <drm/drm_atomic_uapi.h>
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 0))
+ #include <linux/dma-fence-chain.h>
+@@ -637,6 +638,30 @@ int msm_atomic_prepare_fb(struct drm_plane *plane,
+ /* The (potentially) asynchronous part of the commit.  At this point
+  * nothing can fail short of armageddon.
+  */
++/*
++ * Test only: sleep once per boot at one place of the takeover from the boot splash, to see
++ * whether a slow first commit is what leaves the controller stuck in reset. Off by default.
++ * msm_drm.marble_delay_ms=0,0,0,20,0 on the command line sleeps 20 ms after the mode is set.
++ */
++static unsigned int marble_delay_ms[MARBLE_DELAY_POINTS];
++module_param_array(marble_delay_ms, uint, NULL, 0400);
++
++void marble_delay(enum marble_delay_point point)
++{
++	static atomic_t done[MARBLE_DELAY_POINTS];
++	unsigned int ms;
++
++	if (point >= MARBLE_DELAY_POINTS)
++		return;
++	ms = min(marble_delay_ms[point], 200U);
++	if (!ms || atomic_xchg(&done[point], 1))
++		return;
++	SDE_EVT32(point, ms, SDE_EVTLOG_FUNC_ENTRY);
++	usleep_range(ms * 1000, ms * 1000 + 100);
++	SDE_EVT32(point, ms, SDE_EVTLOG_FUNC_EXIT);
++	pr_info("marble-delay point %d: %u ms\n", point, ms);
++}
++
+ static void complete_commit(struct msm_commit *c)
+ {
+ 	struct drm_atomic_state *state = c->state;
+@@ -650,9 +675,11 @@ static void complete_commit(struct msm_commit *c)
+ 
+ 	msm_atomic_helper_commit_modeset_disables(dev, state);
+ 
++	marble_delay(MARBLE_DELAY_BEFORE_PLANES);
+ 	drm_atomic_helper_commit_planes(dev, state,
+ 				DRM_PLANE_COMMIT_ACTIVE_ONLY);
+ 
++	marble_delay(MARBLE_DELAY_AFTER_PLANES);
+ 	msm_atomic_helper_commit_modeset_enables(dev, state);
+ 
+ 	/* NOTE: _wait_for_vblanks() only waits for vblank on
+diff --git a/qcom/opensource/display-drivers/msm/msm_kms.h b/qcom/opensource/display-drivers/msm/msm_kms.h
+index 4e74ae3..f910b84 100644
+--- a/qcom/opensource/display-drivers/msm/msm_kms.h
++++ b/qcom/opensource/display-drivers/msm/msm_kms.h
+@@ -48,6 +48,18 @@
+ /* Request to switch the panel mode to command */
+ #define MSM_MODE_FLAG_SEAMLESS_POMS_CMD			(1<<7)
+ 
++/* Test only: places in the first commit that can be slowed down, see msm_atomic.c. */
++enum marble_delay_point {
++	MARBLE_DELAY_BEFORE_PLANES,
++	MARBLE_DELAY_AFTER_MIXERS,
++	MARBLE_DELAY_AFTER_PLANES,
++	MARBLE_DELAY_AFTER_SET_MODE,
++	MARBLE_DELAY_BEFORE_KICKOFF,
++	MARBLE_DELAY_POINTS,
++};
++
++void marble_delay(enum marble_delay_point point);
++
+ /* As there are different display controller blocks depending on the
+  * snapdragon version, the kms support is split out and the appropriate
+  * implementation is loaded at runtime.  The kms module is responsible
+diff --git a/qcom/opensource/display-drivers/msm/sde/sde_crtc.c b/qcom/opensource/display-drivers/msm/sde/sde_crtc.c
+index b839c19..d6f3344 100644
+--- a/qcom/opensource/display-drivers/msm/sde/sde_crtc.c
++++ b/qcom/opensource/display-drivers/msm/sde/sde_crtc.c
+@@ -4343,6 +4343,7 @@ static void sde_crtc_atomic_begin(struct drm_crtc *crtc,
+ 
+ 	old_state = drm_atomic_get_old_crtc_state(state, crtc);
+ 	_sde_crtc_atomic_begin(crtc, old_state);
++	marble_delay(MARBLE_DELAY_AFTER_MIXERS);
+ }
+ #else
+ static void sde_crtc_atomic_begin(struct drm_crtc *crtc,
+diff --git a/qcom/opensource/display-drivers/msm/sde/sde_encoder_phys_vid.c b/qcom/opensource/display-drivers/msm/sde/sde_encoder_phys_vid.c
+index 8be28d1..796ddb3 100644
+--- a/qcom/opensource/display-drivers/msm/sde/sde_encoder_phys_vid.c
++++ b/qcom/opensource/display-drivers/msm/sde/sde_encoder_phys_vid.c
+@@ -1084,8 +1084,12 @@ static int sde_encoder_phys_vid_prepare_for_kickoff(
+ 	 * hw supports hardware initiated ctl reset, so before we kickoff a new
+ 	 * frame, need to check and wait for hw initiated ctl reset completion
+ 	 */
+-	if (phys_enc->cont_splash_enabled)
++	if (phys_enc->cont_splash_enabled) {
++		if (ctl->ops.get_reset)
++			SDE_EVT32(DRMID(phys_enc->parent), ctl->ops.get_reset(ctl));
++		marble_delay(MARBLE_DELAY_BEFORE_KICKOFF);
+ 		sde_encoder_phys_vid_log_state(phys_enc, "first frame");
++	}
+ 	rc = ctl->ops.wait_reset_status(ctl);
+ 	if (rc) {
+ 		SDE_ERROR_VIDENC(vid_enc, "ctl %d reset failure: %d\n",
