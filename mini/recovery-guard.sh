@@ -4,16 +4,28 @@
 # If that fails the phone goes back to fastboot instead.
 names="userdata metadata misc persist frp rescue modemst1 modemst2 fsg fsc keystore secdata"
 links="/dev/block/by-name /dev/block/bootdevice/by-name"
+log=/dev/block/by-name/oops
 say() { echo "<4>guard: $*" > /dev/kmsg; }
+missing() { for p in $names; do [ -b /dev/block/by-name/$p ] || echo $p; done; }
 bad=0
-[ -e /dev/block/by-name/userdata ] || [ "$1" = again ] || { say "userdata not found"; bad=1; }
+if [ "$1" != again ]; then
+  # Without an fstab, init does not wait for the storage. The phone has all of these, and one that
+  # appears after this script would come back.
+  i=0
+  while [ -n "$(missing)" ] && [ $i -lt 100 ]; do i=$((i + 1)); sleep 0.1; done
+  say "partitions complete after $i waits"
+  [ -z "$(missing)" ] || { say "not found: $(missing | tr '\n' ' ')"; bad=1; }
+fi
 for p in $names; do
   node=$(readlink -f /dev/block/by-name/$p)
   case "$node" in /dev/block/sd[a-z]*[0-9]) rm -f "$node" ;; esac
   for d in $links; do rm -f $d/$p; done
   [ -e "$node" ] && [ "$node" != /dev/block/by-name/$p ] && { say "$p still at $node"; bad=1; }
 done
-grep -E " /(data|metadata|persist|cache) (f2fs|ext4) " /proc/mounts && bad=1
+grep -E " /(data|metadata|persist|cache) (f2fs|ext4) " /proc/mounts && { say "a data partition is mounted"; bad=1; }
 [ $bad = 0 ] && { [ "$1" = again ] || say "locked: $names"; exit 0; }
 say "not safe, going to fastboot"
+# The reason would be lost, so keep the kernel log in record 5 of the phone's own log partition.
+[ -b "$(readlink -f $log)" ] && dmesg | head -c 2097152 | dd of=$log bs=1048576 seek=10 conv=notrunc 2> /dev/null
+sync
 reboot bootloader
