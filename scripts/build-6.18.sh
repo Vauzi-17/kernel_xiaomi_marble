@@ -75,9 +75,14 @@ case "${1:?step}" in
   config)
     mkdir -p "$out"
     cp "$reference" "$out/.config"
-    "$tree/common/scripts/config" --file "$out/.config" --set-str LOCALVERSION "-Vauzi"
+    grep "^CONFIG_" "$root/configs/marble-6.18.config" >> "$out/.config"
     run config kmake olddefconfig
     python3 -I "$root/scripts/check_618.py" config "$reference" "$out/.config"
+    # Every requested option has to survive olddefconfig.
+    if grep "^CONFIG_" "$root/configs/marble-6.18.config" | grep -vxFf "$out/.config"; then
+      echo "the options above were not accepted"
+      exit 1
+    fi
     kmake -s kernelrelease
     ;;
   kernel)
