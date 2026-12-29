@@ -1,0 +1,12 @@
+--- a/drivers/mtd/mtdoops.c
++++ b/drivers/mtd/mtdoops.c
+@@ -23,7 +23,8 @@
+ #include <linux/kmsg_dump.h>
+ 
+ /* Maximum MTD partition size */
+-#define MTDOOPS_MAX_MTD_SIZE (8 * 1024 * 1024)
++/* The oops partition of marble is 16 MiB. */
++#define MTDOOPS_MAX_MTD_SIZE (16 * 1024 * 1024)
+ 
+ static unsigned long record_size = 4096;
+ module_param(record_size, ulong, 0400);
