@@ -78,6 +78,10 @@ case "${1:?step}" in
     for p in devicetree/gpu-levels-ddr-boost; do
       (cd "$tree/devicetrees" && git apply --verbose "$root/patches/$p.patch")
     done
+    for p in ufs-keep-gdsc-on; do
+      (cd "$tree/common" && git apply --verbose "$root/patches/6.18/$p.patch")
+    done
+    ! grep -q 'caps |= UFSHCD_CAP_AGGR_POWER_COLLAPSE' "$tree/common/drivers/ufs/host/ufs-qcom.c" || exit 1
     grep -q GEN7_CP_AHB_CNTL "$tree/modules/qcom/opensource/graphics-kernel/adreno_gen7.c"
     grep -q 'qcom,gpu-freq = <591000000>' "$tree/devicetrees/qcom/ukee.dtsi"
     ;;
