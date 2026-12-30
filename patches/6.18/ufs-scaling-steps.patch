@@ -1,16 +1,27 @@
 diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
-index d8c6894..823ff5f 100644
+index d8c6894..b3c8fd5 100644
 --- a/drivers/ufs/core/ufshcd.c
 +++ b/drivers/ufs/core/ufshcd.c
-@@ -121,6 +121,24 @@ static bool is_mcq_supported(struct ufs_hba *hba)
+@@ -121,6 +121,35 @@ static bool is_mcq_supported(struct ufs_hba *hba)
  module_param(use_mcq_mode, bool, 0644);
  MODULE_PARM_DESC(use_mcq_mode, "Control MCQ mode for controllers starting from UFSHCI 4.0. 1 - enable MCQ, 0 - disable MCQ. MCQ is enabled by default");
  
-+static unsigned int marble_skip, marble_step_ms;
++/*
++ * On marble the SoC stops within seconds once the UFS clocks go down while DDR runs below its top speed in Android. The gear and
++ * the bandwidth request can change safely, so only those do until the cause is found.
++ */
++static unsigned int marble_skip = 2, marble_step_ms;
 +module_param(marble_skip, uint, 0644);
-+MODULE_PARM_DESC(marble_skip, "Leave out parts of a clock scaling step: 1 gear, 2 clocks (default: 0)");
++MODULE_PARM_DESC(marble_skip, "Leave out parts of a clock scaling step: 1 gear, 2 all clocks, 4 core_clk, 8 core_clk_unipro, 16 core_clk_ice (default: 2)");
 +module_param(marble_step_ms, uint, 0644);
 +MODULE_PARM_DESC(marble_step_ms, "Name every part of a clock scaling step and wait this long before it (default: 0, off)");
++
++static bool ufshcd_marble_skip_clk(const char *name)
++{
++	return ((marble_skip & 4) && !strcmp(name, "core_clk")) ||
++	       ((marble_skip & 8) && !strcmp(name, "core_clk_unipro")) ||
++	       ((marble_skip & 16) && !strcmp(name, "core_clk_ice"));
++}
 +
 +/* Finding out which part stops the SoC of marble: the last line that reaches the log names it. */
 +void ufshcd_marble_step(struct ufs_hba *hba, const char *what)
@@ -27,7 +38,7 @@ index d8c6894..823ff5f 100644
  EXPORT_TRACEPOINT_SYMBOL_GPL(ufshcd_profile_hibern8);
  EXPORT_TRACEPOINT_SYMBOL_GPL(ufshcd_profile_clk_scaling);
  EXPORT_TRACEPOINT_SYMBOL_GPL(ufshcd_profile_clk_gating);
-@@ -1086,11 +1104,13 @@ static int ufshcd_set_clk_freq(struct ufs_hba *hba, bool scale_up)
+@@ -1086,11 +1115,15 @@ static int ufshcd_set_clk_freq(struct ufs_hba *hba, bool scale_up)
  	struct ufs_clk_info *clki;
  	struct list_head *head = &hba->clk_list_head;
  
@@ -37,12 +48,14 @@ index d8c6894..823ff5f 100644
  
  	list_for_each_entry(clki, head, list) {
  		if (!IS_ERR_OR_NULL(clki->clk)) {
++			if (ufshcd_marble_skip_clk(clki->name))
++				continue;
 +			if (clki->max_freq)
 +				ufshcd_marble_step(hba, clki->name);
  			if (scale_up && clki->max_freq) {
  				if (clki->curr_freq == clki->max_freq)
  					continue;
-@@ -1404,6 +1424,10 @@ static int ufshcd_scale_gear(struct ufs_hba *hba, u32 target_gear, bool scale_up
+@@ -1404,6 +1437,10 @@ static int ufshcd_scale_gear(struct ufs_hba *hba, u32 target_gear, bool scale_up
  	int ret = 0;
  	struct ufs_pa_layer_attr new_pwr_info;
  
