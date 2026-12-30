@@ -1,0 +1,20 @@
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -1219,10 +1219,15 @@
+ 	{ .wmanufacturerid = UFS_VENDOR_WDC,
+ 	  .model = UFS_ANY_MODEL,
+ 	  .quirk = UFS_DEVICE_QUIRK_HOST_PA_TACTIVATE },
++	/*
++	 * No UFS_DEVICE_QUIRK_PA_TX_DEEMPHASIS_TUNING for every Samsung part: it clears the TX
++	 * de-emphasis below HS-G5. The 6.6 driver of this SoC does that for seven listed models only,
++	 * and the KLUEG8UHGC-B0E1 of marble is not one of them. With it, this part answers with NACs
++	 * after auto-hibern8 as soon as DDR runs below its top speed.
++	 */
+ 	{ .wmanufacturerid = UFS_VENDOR_SAMSUNG,
+ 	  .model = UFS_ANY_MODEL,
+-	  .quirk = UFS_DEVICE_QUIRK_PA_TX_HSG1_SYNC_LENGTH |
+-		   UFS_DEVICE_QUIRK_PA_TX_DEEMPHASIS_TUNING },
++	  .quirk = UFS_DEVICE_QUIRK_PA_TX_HSG1_SYNC_LENGTH },
+ 	{}
+ };
+ 

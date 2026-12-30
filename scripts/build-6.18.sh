@@ -81,12 +81,13 @@ case "${1:?step}" in
     for p in devicetree/gpu-levels-ddr-boost; do
       (cd "$tree/devicetrees" && git apply --verbose "$root/patches/$p.patch")
     done
-    for p in ufs-keep-gdsc-on mtdoops-16mib smmu-flush-after-unmap marble-guard marble-guard-log fscrypt-old-provisioning-key overlay-caller-creds adc-charger-scales adc-tm5-drop-val-int-check adc7-wait-for-eoc scm-64bit-dma qrtr-more-lookups socinfo-vendor-files reboot-to-fastboot; do
+    for p in ufs-keep-gdsc-on ufs-samsung-signal ufs-no-clock-scaling mtdoops-16mib smmu-flush-after-unmap marble-guard marble-guard-log fscrypt-old-provisioning-key overlay-caller-creds adc-charger-scales adc-tm5-drop-val-int-check adc7-wait-for-eoc scm-64bit-dma qrtr-more-lookups socinfo-vendor-files reboot-to-fastboot; do
       (cd "$tree/common" && git apply --verbose "$root/patches/6.18/$p.patch")
     done
     clang -Wall -Wextra -Werror -I"$tree/common/block" "$root/scripts/guard_test.c" -o "$RUNNER_TEMP/guard_test"
     "$RUNNER_TEMP/guard_test" < /dev/null
     ! grep -q 'caps |= UFSHCD_CAP_AGGR_POWER_COLLAPSE' "$tree/common/drivers/ufs/host/ufs-qcom.c" || exit 1
+    ! grep -q 'UFS_DEVICE_QUIRK_PA_TX_DEEMPHASIS_TUNING }' "$tree/common/drivers/ufs/host/ufs-qcom.c" || exit 1
     grep -q GEN7_CP_AHB_CNTL "$tree/modules/qcom/opensource/graphics-kernel/adreno_gen7.c"
     grep -q 'qcom,gpu-freq = <591000000>' "$tree/devicetrees/qcom/ukee.dtsi"
     ;;

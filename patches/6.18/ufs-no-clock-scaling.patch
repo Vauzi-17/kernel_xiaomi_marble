@@ -1,0 +1,25 @@
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -1336,11 +1336,21 @@
+ 		host->caps |= UFS_QCOM_CAP_ICE_CONFIG;
+ }
+ 
++/*
++ * On marble the whole SoC stopped within seconds, twice, when the UFS clocks scaled while DDR ran below
++ * its top speed. Until that is understood the clocks stay at the top, and without the capability user
++ * space cannot switch the scaling back on. ufs_qcom.marble_scaling=1 on the command line allows it.
++ */
++static bool marble_scaling;
++module_param(marble_scaling, bool, 0444);
++MODULE_PARM_DESC(marble_scaling, "Allow UFS clock scaling (default: off)");
++
+ static void ufs_qcom_set_caps(struct ufs_hba *hba)
+ {
+ 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
+ 
+ 	hba->caps |= UFSHCD_CAP_CLK_GATING | UFSHCD_CAP_HIBERN8_WITH_CLK_GATING;
+-	hba->caps |= UFSHCD_CAP_CLK_SCALING | UFSHCD_CAP_WB_WITH_CLK_SCALING;
++	if (marble_scaling)
++		hba->caps |= UFSHCD_CAP_CLK_SCALING | UFSHCD_CAP_WB_WITH_CLK_SCALING;
+ 	hba->caps |= UFSHCD_CAP_AUTO_BKOPS_SUSPEND;
+ 	hba->caps |= UFSHCD_CAP_WB_EN;
