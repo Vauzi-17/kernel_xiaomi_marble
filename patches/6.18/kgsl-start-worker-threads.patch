@@ -1,0 +1,52 @@
+diff --git a/qcom/opensource/graphics-kernel/adreno_dispatch.c b/qcom/opensource/graphics-kernel/adreno_dispatch.c
+index b8d6a7b..7d1ea89 100644
+--- a/qcom/opensource/graphics-kernel/adreno_dispatch.c
++++ b/qcom/opensource/graphics-kernel/adreno_dispatch.c
+@@ -2728,7 +2728,7 @@ int adreno_dispatcher_init(struct adreno_device *adreno_dev)
+ 	if (ret)
+ 		return ret;
+ 
+-	adreno_dev->scheduler_worker = kthread_create_worker(0, "kgsl_dispatcher");
++	adreno_dev->scheduler_worker = kthread_run_worker(0, "kgsl_dispatcher");
+ 	if (IS_ERR(adreno_dev->scheduler_worker)) {
+ 		kobject_put(&dispatcher->kobj);
+ 		return PTR_ERR(adreno_dev->scheduler_worker);
+diff --git a/qcom/opensource/graphics-kernel/adreno_hwsched.c b/qcom/opensource/graphics-kernel/adreno_hwsched.c
+index 60b3f6a..b9b08bf 100644
+--- a/qcom/opensource/graphics-kernel/adreno_hwsched.c
++++ b/qcom/opensource/graphics-kernel/adreno_hwsched.c
+@@ -2022,7 +2022,7 @@ int adreno_hwsched_init(struct adreno_device *adreno_dev,
+ 	if (!hwsched->ctxt_bad)
+ 		return -ENOMEM;
+ 
+-	adreno_dev->scheduler_worker = kthread_create_worker(0, "kgsl_hwsched");
++	adreno_dev->scheduler_worker = kthread_run_worker(0, "kgsl_hwsched");
+ 	if (IS_ERR(adreno_dev->scheduler_worker)) {
+ 		kfree(hwsched->ctxt_bad);
+ 		return PTR_ERR(adreno_dev->scheduler_worker);
+diff --git a/qcom/opensource/graphics-kernel/kgsl.c b/qcom/opensource/graphics-kernel/kgsl.c
+index 3f58b24..ad12694 100644
+--- a/qcom/opensource/graphics-kernel/kgsl.c
++++ b/qcom/opensource/graphics-kernel/kgsl.c
+@@ -5217,7 +5217,7 @@ int kgsl_device_platform_probe(struct kgsl_device *device)
+ 	if (status)
+ 		goto error;
+ 
+-	device->events_worker = kthread_create_worker(0, "kgsl-events");
++	device->events_worker = kthread_run_worker(0, "kgsl-events");
+ 
+ 	if (IS_ERR(device->events_worker)) {
+ 		status = PTR_ERR(device->events_worker);
+diff --git a/qcom/opensource/graphics-kernel/kgsl_pwrscale.c b/qcom/opensource/graphics-kernel/kgsl_pwrscale.c
+index f0def2b..c784386 100644
+--- a/qcom/opensource/graphics-kernel/kgsl_pwrscale.c
++++ b/qcom/opensource/graphics-kernel/kgsl_pwrscale.c
+@@ -709,7 +709,7 @@ int kgsl_pwrscale_init(struct kgsl_device *device, struct platform_device *pdev,
+ 		return -ENOMEM;
+ 	}
+ 
+-	pwrscale->devfreq_notify_worker = kthread_create_worker(0, "kgsl_devfreq_notifier");
++	pwrscale->devfreq_notify_worker = kthread_run_worker(0, "kgsl_devfreq_notifier");
+ 	if (IS_ERR(pwrscale->devfreq_notify_worker)) {
+ 		ret = PTR_ERR(pwrscale->devfreq_notify_worker);
+ 		dev_err(device->dev, "Failed to create devfreq notify worker ret: %d\n", ret);
