@@ -14,8 +14,8 @@ int main(void)
 	static const unsigned char writes[] = {
 		0x04, 0x0a, 0x15, 0x24, 0x2a, 0x2e, 0x2f, 0x3b, 0x3f, 0x41, 0x42, 0x48, 0x4c, 0x55, 0x5f,
 		0x7f, 0x85, 0x89, 0x8a, 0x8b, 0x8e, 0x93, 0x94, 0x9a, 0x9c, 0xa1, 0xa4, 0xaa, 0xac, 0xae, 0xb5 };
-	enum marble_guard_mode ro = MARBLE_GUARD_RO, data = MARBLE_GUARD_DATA;
-	unsigned int i, f, o, allowed = 0, names = 0, open_ro = 0, open_data = 0;
+	enum marble_guard_mode ro = MARBLE_GUARD_RO, data = MARBLE_GUARD_DATA, trial = MARBLE_GUARD_TRIAL;
+	unsigned int i, f, o, allowed = 0, names = 0, open_ro = 0, open_data = 0, open_trial = 0;
 	char name[80];
 
 	for (i = 0; i < sizeof(writes); i++)
@@ -35,7 +35,14 @@ int main(void)
 	CHECK(marble_guard_parse(NULL) == ro && marble_guard_parse("") == ro);
 	CHECK(marble_guard_parse("ro") == ro && marble_guard_parse("off") == ro);
 	CHECK(marble_guard_parse("DATA") == ro && marble_guard_parse("data ") == ro);
-	CHECK(marble_guard_parse("data") == data);
+	CHECK(marble_guard_parse("data") == data && marble_guard_parse("trial") == trial);
+	CHECK(marble_guard_parse("trial2") == ro && marble_guard_parse("tria") == ro);
+	CHECK(!strcmp(marble_guard_mode_name(ro), "ro") && !strcmp(marble_guard_mode_name(data), "data"));
+	CHECK(!strcmp(marble_guard_mode_name(trial), "trial"));
+	CHECK(marble_guard_partition_ok(trial, "recovery_b") && marble_guard_partition_ok(trial, "oops"));
+	CHECK(!marble_guard_partition_ok(trial, "userdata") && !marble_guard_partition_ok(trial, "recovery_a"));
+	CHECK(!marble_guard_partition_ok(trial, NULL) && !marble_guard_partition_ok(trial, "metadata"));
+	CHECK(!marble_guard_partition_ok(data, "recovery_b") && !marble_guard_partition_ok(ro, "recovery_b"));
 	CHECK(!marble_guard_partition_ok(ro, NULL) && !marble_guard_partition_ok(data, NULL));
 	CHECK(!marble_guard_partition_ok(data, "userdata2") && !marble_guard_partition_ok(data, "oop"));
 	CHECK(marble_guard_partition_ok(ro, "oops") && marble_guard_partition_ok(data, "userdata"));
@@ -45,10 +52,13 @@ int main(void)
 		CHECK(marble_guard_partition_ok(ro, name) == !strcmp(name, "oops"));
 		CHECK(marble_guard_partition_ok(data, name) ==
 		      (!strcmp(name, "oops") || !strcmp(name, "userdata")));
+		CHECK(marble_guard_partition_ok(trial, name) ==
+		      (!strcmp(name, "oops") || !strcmp(name, "recovery_b")));
+		open_trial += marble_guard_partition_ok(trial, name);
 		open_ro += marble_guard_partition_ok(ro, name);
 		open_data += marble_guard_partition_ok(data, name);
 	}
-	CHECK(!names || (open_ro == 1 && open_data == 2));
-	printf("guard rules: %d wrong, %u partition names, %u and %u writable\n", bad, names, open_ro, open_data);
+	CHECK(!names || (open_ro == 1 && open_data == 2 && open_trial == 2));
+	printf("guard rules: %d wrong, %u partition names, %u, %u and %u writable\n", bad, names, open_ro, open_trial, open_data);
 	return bad != 0;
 }

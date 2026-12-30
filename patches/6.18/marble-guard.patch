@@ -34,10 +34,10 @@ index 1bbd19a..d55c433 100644
  		if (unlikely(bio_check_eod(bio)))
 diff --git a/block/marble-guard-rules.h b/block/marble-guard-rules.h
 new file mode 100644
-index 0000000..4e0720b
+index 0000000..3a80af3
 --- /dev/null
 +++ b/block/marble-guard-rules.h
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,79 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/* What may be written while the guard is on. Plain C, so that it can be tested on a computer. */
 +#ifndef _MARBLE_GUARD_RULES_H
@@ -45,13 +45,21 @@ index 0000000..4e0720b
 +
 +enum marble_guard_mode {
 +	MARBLE_GUARD_RO,	/* only the kernel log partition */
++	MARBLE_GUARD_TRIAL,	/* the same and recovery_b, which holds nothing */
 +	MARBLE_GUARD_DATA,	/* the same and userdata */
 +};
 +
 +/* Anything unknown is the strictest mode. */
 +static inline enum marble_guard_mode marble_guard_parse(const char *text)
 +{
++	if (text && !strcmp(text, "trial"))
++		return MARBLE_GUARD_TRIAL;
 +	return text && !strcmp(text, "data") ? MARBLE_GUARD_DATA : MARBLE_GUARD_RO;
++}
++
++static inline const char *marble_guard_mode_name(enum marble_guard_mode mode)
++{
++	return mode == MARBLE_GUARD_DATA ? "data" : mode == MARBLE_GUARD_TRIAL ? "trial" : "ro";
 +}
 +
 +/* The name is the partition label, or NULL for a whole disk or a partition without a label. */
@@ -61,6 +69,8 @@ index 0000000..4e0720b
 +		return false;
 +	if (!strcmp(name, "oops"))
 +		return true;
++	if (mode == MARBLE_GUARD_TRIAL)
++		return !strcmp(name, "recovery_b");
 +	return mode == MARBLE_GUARD_DATA && !strcmp(name, "userdata");
 +}
 +
@@ -109,7 +119,7 @@ index 0000000..4e0720b
 +#endif
 diff --git a/block/marble-guard.c b/block/marble-guard.c
 new file mode 100644
-index 0000000..3ecbfa2
+index 0000000..2400693
 --- /dev/null
 +++ b/block/marble-guard.c
 @@ -0,0 +1,155 @@
@@ -252,7 +262,7 @@ index 0000000..3ecbfa2
 +	unsigned long flags;
 +	int i;
 +
-+	seq_printf(m, "mode %s\n", mode == MARBLE_GUARD_DATA ? "data" : "ro");
++	seq_printf(m, "mode %s\n", marble_guard_mode_name(mode));
 +	spin_lock_irqsave(&refused_lock, flags);
 +	for (i = 0; i < ARRAY_SIZE(refused) && refused[i].count; i++)
 +		seq_printf(m, "refused %lu %s\n", refused[i].count, refused[i].name);
@@ -263,7 +273,7 @@ index 0000000..3ecbfa2
 +
 +static int __init marble_guard_init(void)
 +{
-+	pr_info("marble-guard: mode %s\n", mode == MARBLE_GUARD_DATA ? "data" : "ro");
++	pr_info("marble-guard: mode %s\n", marble_guard_mode_name(mode));
 +	proc_create_single("marble_guard", 0444, NULL, marble_guard_show);
 +	return 0;
 +}
