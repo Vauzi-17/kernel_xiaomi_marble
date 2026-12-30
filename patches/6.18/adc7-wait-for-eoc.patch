@@ -1,0 +1,43 @@
+diff --git a/drivers/iio/adc/qcom-spmi-adc5.c b/drivers/iio/adc/qcom-spmi-adc5.c
+index af3c2f6..62efa14 100644
+--- a/drivers/iio/adc/qcom-spmi-adc5.c
++++ b/drivers/iio/adc/qcom-spmi-adc5.c
+@@ -87,7 +87,8 @@
+ /* For PMIC7 */
+ #define ADC_APP_SID				0x40
+ #define ADC_APP_SID_MASK			GENMASK(3, 0)
+-#define ADC7_CONV_TIMEOUT			msecs_to_jiffies(10)
++/* A request to a PMIC that does not answer keeps the arbiter busy for up to 500 ms. */
++#define ADC7_CONV_TIMEOUT			msecs_to_jiffies(501)
+ 
+ enum adc5_cal_method {
+ 	ADC5_NO_CAL = 0,
+@@ -369,7 +370,12 @@ static int adc7_do_conversion(struct adc5_chip *adc,
+ 	}
+ 
+ 	/* No support for polling mode at present */
+-	wait_for_completion_timeout(&adc->complete, ADC7_CONV_TIMEOUT);
++	if (!wait_for_completion_timeout(&adc->complete, ADC7_CONV_TIMEOUT)) {
++		dev_err_ratelimited(adc->dev, "ADC channel %s timed out\n",
++				    prop->channel_name);
++		ret = -ETIMEDOUT;
++		goto unlock;
++	}
+ 
+ 	ret = adc5_read(adc, ADC5_USR_STATUS1, &status, 1);
+ 	if (ret)
+@@ -381,6 +387,14 @@ static int adc7_do_conversion(struct adc5_chip *adc,
+ 		goto unlock;
+ 	}
+ 
++	/* Without EOC the data registers still hold the previous result. */
++	if (!(status & ADC5_USR_STATUS1_EOC)) {
++		dev_err_ratelimited(adc->dev, "ADC channel %s not finished, status %#x\n",
++				    prop->channel_name, status);
++		ret = -EIO;
++		goto unlock;
++	}
++
+ 	ret = adc5_read_voltage_data(adc, data_volt);
+ 
+ unlock:
