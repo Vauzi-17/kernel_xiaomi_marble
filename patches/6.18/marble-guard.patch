@@ -134,10 +134,10 @@ index 0000000..f26617f
 +#endif
 diff --git a/block/marble-guard.c b/block/marble-guard.c
 new file mode 100644
-index 0000000..1fda22b
+index 0000000..4917ea3
 --- /dev/null
 +++ b/block/marble-guard.c
-@@ -0,0 +1,234 @@
+@@ -0,0 +1,260 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Refuses writes to the phone's storage, for tests of a new kernel next to real user data.
@@ -150,10 +150,13 @@ index 0000000..1fda22b
 + * read-only while userdata is refused. State and counts: /proc/marble_guard.
 + *
 + * marble_guard_limit=SECONDS restarts to the bootloader that long after the start, also when
-+ * nothing answers any more.
++ * nothing answers any more. After an oops in mode "android" everything is refused at once, and the
++ * restart follows in five seconds, which mtdoops needs to keep the log. A panic would lose it.
 + */
 +#include <linux/blkdev.h>
++#include <linux/delay.h>
 +#include <linux/init.h>
++#include <linux/kmsg_dump.h>
 +#include <linux/marble_guard.h>
 +#include <linux/mutex.h>
 +#include <linux/proc_fs.h>
@@ -193,12 +196,33 @@ index 0000000..1fda22b
 +}
 +__setup("marble_guard_limit=", marble_guard_limit_setup);
 +
++static atomic_t oopsed = ATOMIC_INIT(0);
++
 +static void marble_guard_limit_reached(struct work_struct *work)
 +{
-+	pr_warn("marble-guard: %u seconds are over, restarting to the bootloader\n", limit);
++	if (atomic_xchg(&oopsed, 1))
++		pr_warn("marble-guard: restarting to the bootloader after an oops\n");
++	else
++		pr_warn("marble-guard: %u seconds are over, restarting to the bootloader\n", limit);
++	/* mtdoops keeps the log from a worker, so give it a moment. */
++	kmsg_dump(KMSG_DUMP_OOPS);
++	msleep(3000);
 +	kernel_restart("bootloader");
 +}
 +static DECLARE_DELAYED_WORK(limit_work, marble_guard_limit_reached);
++
++static void marble_guard_oops(struct kmsg_dumper *dumper, struct kmsg_dump_detail *detail)
++{
++	if (atomic_xchg(&oopsed, 1))
++		return;
++	WRITE_ONCE(mode, MARBLE_GUARD_RO);
++	mod_delayed_work(system_wq, &limit_work, 5 * HZ);
++}
++
++static struct kmsg_dumper oops_dumper = {
++	.dump = marble_guard_oops,
++	.max_reason = KMSG_DUMP_OOPS,
++};
 +
 +static struct {
 +	char name[40];
@@ -369,6 +393,8 @@ index 0000000..1fda22b
 +		pr_info("marble-guard: restart after %u seconds\n", limit);
 +		schedule_delayed_work(&limit_work, secs_to_jiffies(limit));
 +	}
++	if (mode == MARBLE_GUARD_ANDROID)
++		kmsg_dump_register(&oops_dumper);
 +	return 0;
 +}
 +device_initcall(marble_guard_init);

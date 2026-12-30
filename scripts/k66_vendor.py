@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Lay out the partition that Android 16 needs next to kernel 6.6.
+"""Lay out the partition that Android 16 needs next to kernel 6.6 or 6.18.
 
 It is mounted as /vendor_dlkm (modules) and its overlay/vendor directory is stacked on the
 ROM's /vendor, so neither of the ROM's own partitions changes.
 
-Usage: k66_vendor.py ARTIFACTS ROM_ETC DSP_BLOBS OUT --data ram|real
+Usage: k66_vendor.py ARTIFACTS ROM_ETC DSP_BLOBS OUT --data ram|real|session [--kernel 6.6|6.18]
   ROM_ETC    copy of the ROM's /vendor/etc files that are edited here
   DSP_BLOBS  FastRPC libraries and daemons for 6.6 (proprietary, not in this repository)
+  --data     ram: a new /data in memory. real: the phone's own. session: the phone's own, but f2fs
+             drops everything that was written when /data is unmounted or the phone restarts, the
+             calibration partitions are read-only and the modem stays off.
+  --kernel   6.18 keeps its modules in recovery_b, so the installed 6.6 system in boot_b stays whole.
 Writes OUT/tree, OUT/fs_config, OUT/file_contexts and OUT/fstab.first_stage.
 """
 import argparse
@@ -20,13 +24,19 @@ root = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser()
 for name in ("artifacts", "rom_etc", "dsp", "out"):
     p.add_argument(name, type=Path)
-p.add_argument("--data", choices=("ram", "real"), required=True)
+p.add_argument("--data", choices=("ram", "real", "session"), required=True)
+p.add_argument("--kernel", choices=("6.6", "6.18"), default="6.6")
 p.add_argument("--adb-key", type=Path, help="public key to trust, only for /data in RAM")
 args = p.parse_args()
 sys.argv = ["vboot_tool.py"]
 vboot = runpy.run_path(str(root / "scripts/vboot_tool.py"), run_name="library")
 
-MODULES = "/dev/block/by-name/boot_b"      # 192 MB, unused: slot B is never booted
+if args.kernel == "6.18" and args.data == "ram":
+    # recovery_b holds the modules then, and a throwaway /data once cleared the phone's PIN record.
+    raise SystemExit("kernel 6.18 is only for the real /data")
+lists = root / f"boot-{args.kernel}"
+# 192 MB and 100 MB, both unused: slot B is never booted.
+MODULES = "/dev/block/by-name/" + ("boot_b" if args.kernel == "6.6" else "recovery_b")
 METADATA = "/dev/block/by-name/recovery_b"  # stands in for /metadata while /data is in RAM
 tree = args.out / "tree"
 shutil.rmtree(tree, ignore_errors=True)
@@ -53,7 +63,7 @@ def once(body, old, new):
 # Modules
 modules = {f.name: f.read_bytes() for f in args.artifacts.rglob("*.ko")}
 dep, alias, soft = vboot["module_index"](modules)
-names = [x for x in (root / "boot-6.6/modules.load").read_text().split("\n") if x and x[0] != "#"]
+names = [x for x in (lists / "modules.load").read_text().split("\n") if x and x[0] != "#"]
 # GKI modules that LineageOS keeps in system_dlkm. All but the first two are built into the
 # 5.10 kernel, and netmgrd (mobile data) does not start without tipc.
 names += [x + ".ko" for x in """zram block2mtd tipc rfkill
@@ -67,15 +77,39 @@ for name, body in modules.items():
 for name, body in (("load", "\n".join(Path(x).name for x in names) + "\n"),
                    ("dep", dep.replace("/lib/modules/", "/vendor_dlkm/lib/modules/")),
                    ("alias", alias), ("softdep", soft),
-                   ("blocklist", (root / "boot-6.6/modules.blocklist").read_text())):
+                   ("blocklist", (lists / "modules.blocklist").read_text())):
     add(f"lib/modules/modules.{name}", body.encode())
 
 # File systems
+def session(line):
+    """The same mount for a session that leaves nothing behind."""
+    field = line.split()
+    if len(field) != 5 or line[0] == "#":
+        return line
+    options, flags = field[3].split(","), field[4].split(",")
+    if field[1] == "/data":
+        options.remove("discard")
+        # One checkpoint at the start and none after it, without moving any old block.
+        options += ["nodiscard", "background_gc=off", "checkpoint=disable:100%"]
+        flags.remove("checkpoint=fs")
+        flags.remove("check")
+    elif field[1] == "/metadata":
+        options.remove("discard")
+    elif field[1] in ("/mnt/vendor/persist", "/mnt/vendor/qmcs"):
+        options.insert(0, "ro")
+        flags.remove("check")
+    else:
+        return line
+    return " ".join(field[:3] + [",".join(options), ",".join(flags)])
+
+
 def fstab(body):
     lines = []
     # The 5.10 device tree names the vbmeta partitions for init. The 6.6 one does not.
     body = re.sub(r"\bavb(?=,|$)", "avb=vbmeta", body, flags=re.M)
     for line in body.split("\n"):
+        if args.data == "session":
+            line = session(line)
         mount = (line.split() + ["", ""])[1] if line and line[0] != "#" else ""
         if mount == "/vendor_dlkm":
             lines.append(f"{MODULES} /vendor_dlkm ext4 ro,barrier=1 wait,first_stage_mount")
@@ -92,15 +126,18 @@ def fstab(body):
         else:
             lines.append(line)
     result = "\n".join(lines)
-    if args.data == "real":
+    if args.data != "ram":
         # A kernel that cannot read a partition must fail, never format it.
         result = result.replace(",formattable", "")
     if args.data == "ram" and re.search(r"by-name/(userdata|metadata|misc)\b", result):
         raise SystemExit("the RAM variant still refers to userdata, metadata or misc")
-    if args.data == "real" and ("formattable" in result or "by-name/misc" in result):
+    if args.data != "ram" and ("formattable" in result or "by-name/misc" in result):
         raise SystemExit("the test must not be able to format /data or request recovery")
-    if args.data == "real" and (result.count("by-name/userdata"), result.count("by-name/metadata ")) != (1, 1):
+    if args.data != "ram" and (result.count("by-name/userdata"), result.count("by-name/metadata ")) != (1, 1):
         raise SystemExit("real /data must come with the real /metadata")
+    if args.data == "session" and (result.count("checkpoint=disable:100%"), result.count("checkpoint=fs"),
+                                   len(re.findall(r"^\S+/(?:persist|qmcs) \S+ \S+ ro,", result, re.M))) != (1, 0, 2):
+        raise SystemExit("the session would leave something behind")
     return result
 
 
@@ -113,9 +150,27 @@ args.out.mkdir(exist_ok=True, parents=True)
 
 # The PD mapper is part of the kernel in 6.6.
 target = text("init/hw/init.target.rc")
-block = re.search(r"^#pd-mapper\nservice vendor\.pd_mapper .*\n(?:[ \t]+.*\n)+", target, re.M)
-add(vendor + "etc/init/hw/init.target.rc", once(target, block[0], "").encode(), config)
-add(vendor + "etc/init/k66-debug.rc", (root / "android/k66-debug.rc").read_bytes(), config)
+unused = ["pd_mapper"]
+if args.data == "session":
+    # The peripheral manager starts the modem, which then saves its settings through rmt_storage.
+    unused += ["per_mgr", "per_proxy"]
+    add(vendor + "etc/init/vendor.qti.rmt_storage.rc", b"# not used: the modem stays off\n", config)
+for name in unused:
+    block = re.search(rf"^(?:#pd-mapper\n)?service vendor\.{name} .*\n(?:[ \t]+.*\n)+", target, re.M)
+    target = once(target, block[0], "")
+add(vendor + "etc/init/hw/init.target.rc", target.encode(), config)
+if args.kernel == "6.18":
+    # FunctionFS needs linear buffers there, or adb does not answer.
+    usb, count = re.subn(r"(?m)^(\s+mount functionfs \S+ /dev/\S+ \S+)$", r"\1,prefer_linear=1",
+                         text("init/hw/init.qcom.usb.rc"))
+    if count != 8:
+        raise SystemExit("unexpected init.qcom.usb.rc")
+    add(vendor + "etc/init/hw/init.qcom.usb.rc", usb.encode(), config)
+debug = (root / "android/k66-debug.rc").read_text()
+if args.kernel == "6.18":
+    # The write guard closes the storage after an oops and restarts. A panic would lose the log.
+    debug = once(debug, "panic_on_oops 1\n", "panic_on_oops 0\n")
+add(vendor + "etc/init/k66-debug.rc", debug.encode(), config)
 if args.adb_key:
     if args.data != "ram":
         raise SystemExit("--adb-key is only for the RAM variant")

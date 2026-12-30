@@ -266,7 +266,7 @@ def boot(args):
         files = cpio_read(lz4_unpack(ramdisk))
         for path in sorted(Path(args.add).rglob("*")):
             name = path.relative_to(args.add).as_posix()
-            if name == "init":  # ours runs first and starts the ROM's
+            if name == "init" and "init.android" not in files:  # ours runs first and starts the ROM's
                 files["init.android"] = files["init"]
             files[name] = (0o40755, b"") if path.is_dir() else (0o100755 if name == "init" else 0o100644,
                                                                 path.read_bytes())
