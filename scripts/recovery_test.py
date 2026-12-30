@@ -16,7 +16,7 @@ Usage: recovery_test.py [--guard=trial|--guard=data|--rescue] ROM_BOOT RECOVERY 
   --guard    write guard of the 6.18 kernel: "ro" (default), "trial" to open recovery_b, or, only with a
              KEY_LIST, "data": userdata stays closed until "open" is written to /proc/marble_guard.
   --rescue   for the installed 6.6 kernel: neither the recovery program nor any key service, but
-             the device node of userdata and map-restore from the directory EXTRA_KO_DIR.
+             the device nodes of userdata and metadata and map-restore from the directory EXTRA_KO_DIR.
 """
 from pathlib import Path
 import hashlib

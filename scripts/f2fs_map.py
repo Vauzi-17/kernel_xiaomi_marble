@@ -12,6 +12,15 @@ mount frees those. Its owner is looked up in MAP; one that cannot be told counts
   f2fs_map.py diff  MAP NEWMAP                   without a trace: what one mount has cleaned up. Every
                                                  file but the deleted ones must keep its block count.
 
+  f2fs_map.py blocks MAP USED OPEN               "first count" of all used blocks into the file USED, and into
+                                                 OPEN those of deleted files that were still open and
+                                                 those whose owner cannot be told
+
+  f2fs_map.py next MAP                           block and version mark (hex) where data that was synced
+                                                 after the checkpoint would begin. If the last bytes
+                                                 4084 to 4091 of that block hold the mark, there is some,
+                                                 it lies in "free" space, and only a mount recovers it.
+
 MAP is a decrypted copy from block 0, at least up to the main area. TRACE is the text of the kernel's
 block_rq_issue (or block_bio_queue) events for the disk DEV ("8,0"); START is the first sector of the partition on it.
 """
@@ -280,15 +289,41 @@ def difference(old, new):
     return bool(bad)
 
 
+def ranges(blocks):
+    start = last = None
+    for b in blocks:
+        if start is not None and b != last + 1:
+            yield start, last + 1 - start
+            start = None
+        start = b if start is None else start
+        last = b
+    if start is not None:
+        yield start, last + 1 - start
+
+
 def main():
     command, path, *rest = sys.argv[1:]
     old = Map(path)
+    if command == "blocks":
+        may_go = (b for b in old.all_used() if (old.owner(b) or (None,))[0] in old.orphans | {None}) if old.orphans else ()
+        for name, blocks in zip(rest, (old.all_used(), may_go)):
+            found = list(ranges(blocks))
+            Path(name).write_text("".join(f"{first} {count}\n" for first, count in found), newline="\n")
+            print(f"{name}: {sum(count for _, count in found)} blocks in {len(found)} ranges")
+        return
     if command == "info":
         print(f"map {old.main} blocks = {old.main * BLOCK} bytes, partition {old.blocks} blocks")
         print(f"checkpoint {old.version:x}, flags {old.flags:#x}, SIT journal {old.journal}")
         print(f"deleted files that were open: {len(old.orphans)}")
         print(f"used {old.valid_blocks - old.reserved} blocks, {old.node_blocks} of them nodes, "
               f"{old.reserved} more only reserved, free segments {old.count.count(0)} of {old.segments}")
+        return
+    if command == "next":
+        segment, offset = struct.unpack_from("<I", old.ck, 40)[0], struct.unpack_from("<H", old.ck, 70)[0]
+        mark = old.version
+        if old.flags & 0x40:
+            mark |= struct.unpack_from("<I", old.ck, struct.unpack_from("<I", old.ck, 164)[0])[0] << 32
+        print(old.main + segment * SEGMENT + offset, f"{mark & 0xFFFFFFFFFFFFFFFF:016x}")
         return
     if command == "used":
         print(" ".join(str(old.count[int(s)]) for s in rest) if rest else " ".join(map(str, old.count)))
@@ -298,13 +333,8 @@ def main():
         raise SystemExit(difference(old, new))
     if command == "list":
         written = {b for _, first, count in writes(rest[0], rest[1], int(rest[2])) for b in range(first, first + count)}
-        start = last = None
-        for b in sorted(b for b in written if new.used(b)) + [None]:
-            if start is not None and b != last + 1:
-                print(start, last + 1 - start)
-                start = None
-            start = b if start is None else start
-            last = b
+        for first, count in ranges(sorted(b for b in written if new.used(b))):
+            print(first, count)
         return
     written, bad = check(old, rest[0], rest[1], int(rest[2]))
     if new:

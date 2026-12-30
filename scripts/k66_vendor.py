@@ -96,7 +96,8 @@ def session(line):
     elif field[1] == "/metadata":
         options.remove("discard")
     elif field[1] in ("/mnt/vendor/persist", "/mnt/vendor/qmcs"):
-        options.insert(0, "ro")
+        # ext4 would still replay its journal, which is a write.
+        options[:0] = ["ro", "noload"] if field[2] == "ext4" else ["ro"]
         flags.remove("check")
     else:
         return line

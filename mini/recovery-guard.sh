@@ -8,8 +8,9 @@ log=/dev/block/by-name/oops
 say() { echo "<4>guard: $*" > /dev/kmsg; }
 missing() { for p in $names; do [ -b /dev/block/by-name/$p ] || echo $p; done; }
 bad=0
-# The rescue image writes the saved map of userdata back. It has no recovery program and no keys.
-[ -e /rescue ] && names=${names#userdata }
+# The rescue image writes the saved map of userdata and all of metadata back. It has no recovery
+# program and no keys.
+[ -e /rescue ] && names=${names#userdata metadata }
 mounted='.*'
 parts="data|metadata|persist|cache"
 if [ -e /data-test.sha ]; then
