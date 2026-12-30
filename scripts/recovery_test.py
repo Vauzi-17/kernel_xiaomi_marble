@@ -4,7 +4,7 @@
 The recovery's own files stay as they are. A second archive, unpacked after the first one,
 replaces its mount tables, drops the decryption triggers and adds the guard from mini/.
 
-Usage: recovery_test.py [--guard=trial|--rescue] ROM_BOOT RECOVERY IMAGE MINI_BOOT EXTRA_KO_DIR OUT [KEY_TOOLS [KEY_LIST]]
+Usage: recovery_test.py [--guard=trial|--guard=data|--rescue] ROM_BOOT RECOVERY IMAGE MINI_BOOT EXTRA_KO_DIR OUT [KEY_TOOLS [KEY_LIST]]
   ROM_BOOT   header to keep (OS version and patch level must match the installed Android)
   MINI_BOOT  image from mini/build.sh, for its init program. With "-" the recovery starts
              directly and with its own USB setup, for a kernel that is known to work.
@@ -13,7 +13,8 @@ Usage: recovery_test.py [--guard=trial|--rescue] ROM_BOOT RECOVERY IMAGE MINI_BO
   KEY_LIST   "sha256 name" of the files in /metadata/vold/metadata_encryption/key. With it the
              recovery does start and opens the real /data, mounted read-only, after mini/data-gate.sh
              found the kernel's write guard and exactly these files.
-  --guard    write guard of the 6.18 kernel: "ro" (default), or "trial" to open recovery_b.
+  --guard    write guard of the 6.18 kernel: "ro" (default), "trial" to open recovery_b, or, only with a
+             KEY_LIST, "data": userdata stays closed until "open" is written to /proc/marble_guard.
   --rescue   for the installed 6.6 kernel: neither the recovery program nor any key service, but
              the device node of userdata and map-restore from the directory EXTRA_KO_DIR.
 """
@@ -27,14 +28,14 @@ import sys
 root = Path(__file__).resolve().parents[1]
 options = [x for x in sys.argv if x.startswith("--")]
 sys.argv = [x for x in sys.argv if not x.startswith("--")]
-if not set(options) <= {"--guard=trial", "--guard=ro", "--rescue"} or len(options) > 1:
+if not set(options) <= {"--guard=trial", "--guard=data", "--guard=ro", "--rescue"} or len(options) > 1:
     raise SystemExit(__doc__)
 rescue = options == ["--rescue"]
-mode = "trial" if options == ["--guard=trial"] else "ro"
+mode = options[0][8:] if options and not rescue else "ro"
 rom, recovery, kernel, mini, extra, out = (Path(x) for x in sys.argv[1:7])
 keys = Path(sys.argv[7]) if len(sys.argv) > 7 else None
 data = Path(sys.argv[8]).read_text() if len(sys.argv) > 8 else ""
-if (options and keys) or (rescue and str(mini) != "-"):
+if (mode == "data") != bool(data and options) or (options and keys and mode != "data") or (rescue and str(mini) != "-"):
     raise SystemExit("these options do not go together")
 if data and (len(data.splitlines()) != 4 or not re.fullmatch(r"(?:[0-9a-f]{64} [a-z_]+\n){4}", data)):
     raise SystemExit("KEY_LIST does not name the four files of the key")

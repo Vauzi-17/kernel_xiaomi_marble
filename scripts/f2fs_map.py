@@ -4,6 +4,10 @@
   f2fs_map.py used  MAP SEGMENT...           number of used blocks per segment, to compare with dump.f2fs
   f2fs_map.py check MAP TRACE DEV START      every block written in TRACE must be free in MAP
   f2fs_map.py after MAP NEWMAP TRACE DEV START   and every block that is new in NEWMAP was written
+  f2fs_map.py list  MAP NEWMAP TRACE DEV START   "first count" of the written blocks that are in use
+
+A block of a file that was deleted but still open at the last checkpoint may be written over: every
+mount frees those. Its owner is looked up in MAP; one that cannot be told counts as a violation.
 
 MAP is a decrypted copy from block 0, at least up to the main area. TRACE is the text of the kernel's
 block_rq_issue (or block_bio_queue) events for the disk DEV ("8,0"); START is the first sector of the partition on it.
@@ -43,6 +47,7 @@ class Map:
         self.flags, self.total, self.start_sum = struct.unpack_from("<3I", self.ck, 132)
         self.valid_blocks, = struct.unpack_from("<Q", self.ck, 16)
         self.read_sit()
+        self.read_owners()
 
     def block(self, n, count=1):
         return self.data[n * BLOCK:(n + count) * BLOCK]
@@ -83,11 +88,7 @@ class Map:
             for k in range(min(ENTRIES, self.segments - i * ENTRIES)):
                 self.entry(i * ENTRIES + k, b[k * 74:k * 74 + 74])
         # The newest changes are in a journal next to the summary of the current segments.
-        if self.flags & 4:
-            journal = self.block(self.start + self.start_sum)[507:1014]
-        else:
-            base = 6 if self.flags & 0x21 else 3
-            journal = self.block(self.start + self.total - (base + 1) + 2)[3584:4091]
+        journal = self.journal_at(1)
         n, = struct.unpack_from("<H", journal)
         if n > 6:
             raise SystemExit("damaged SIT journal")
@@ -104,6 +105,72 @@ class Map:
         if int.from_bytes(raw[2:66], "big").bit_count() != self.count[segment]:
             raise SystemExit(f"segment {segment}: bitmap and count differ")
 
+    def journal_at(self, kind):
+        """The NAT (0) or SIT (1) journal, next to the summary of the current hot or cold data segment."""
+        if self.flags & 4:
+            return self.block(self.start + self.start_sum)[507 * kind:507 * kind + 507]
+        return self.data_summary(2 * kind)[3584:4091]
+
+    def data_summary(self, kind):
+        return self.block(self.start + self.total - ((6 if self.flags & 0x21 else 3) + 1) + kind)
+
+    def read_owners(self):
+        """Orphan inodes, the NAT journal and the summaries of the current segments."""
+        first = self.start + 1 + self.payload
+        self.orphans = set()
+        for n in range(first, self.start + self.start_sum) if self.flags & 2 else ():
+            b = self.block(n)
+            count, = struct.unpack_from("<I", b, 4088)
+            if count > 1020:
+                raise SystemExit("damaged orphan block")
+            self.orphans.update(struct.unpack_from(f"<{count}I", b))
+        journal = self.journal_at(0)
+        n, = struct.unpack_from("<H", journal)
+        if n > 38:
+            raise SystemExit("damaged NAT journal")
+        self.nat_journal = {}
+        for k in range(n):
+            nid, _, ino = struct.unpack_from("<IBI", journal, 2 + 13 * k)
+            self.nat_journal[nid] = ino
+        size_sit, _ = struct.unpack_from("<2I", self.ck, 156)
+        self.nat_bitmap = self.ck[192 + (4 if self.flags & 0x400 else 0 if self.payload else size_sit):]
+        nodes, data = struct.unpack_from("<3I", self.ck, 36), struct.unpack_from("<3I", self.ck, 84)
+        filled = struct.unpack_from("<3H", self.ck, 116)
+        self.current = {segment: None for segment in nodes}
+        if self.flags & 4:
+            n, offset = self.start + self.start_sum, 1014
+            for segment, count in zip(data, filled):
+                entries = b""
+                for _ in range(count):
+                    entries += self.block(n)[offset:offset + 7]
+                    offset += 7
+                    if offset + 7 > 4091:
+                        n, offset = n + 1, 0
+                self.current[segment] = entries
+        else:
+            self.current.update({segment: self.data_summary(k)[:3584] for k, segment in enumerate(data)})
+        if self.flags & 0x21:
+            self.current.update({segment: self.data_summary(3 + k)[:3584] for k, segment in enumerate(nodes)})
+        self.nodes = set(nodes)
+
+    def owner(self, block):
+        """(inode, is a node block) of a used block, or None."""
+        segment, i = divmod(block - self.main, SEGMENT)
+        summary = self.block(self.ssa + segment)
+        node = summary[4091] == 1
+        if segment in self.current:
+            summary, node = self.current[segment], segment in self.nodes
+            if summary is None or len(summary) < 7 * i + 7:
+                return None
+        nid, = struct.unpack_from("<I", summary, 7 * i)
+        if nid in self.nat_journal:
+            return self.nat_journal[nid], node
+        n = nid // 455
+        at = self.nat + 2 * n - n % SEGMENT + (SEGMENT if self.nat_bitmap[n >> 3] >> (7 - (n & 7)) & 1 else 0)
+        if at >= self.ssa:
+            return None
+        return struct.unpack_from("<I", self.block(at), nid % 455 * 9 + 1)[0], node
+
     def used(self, block):
         segment, i = divmod(block - self.main, SEGMENT)
         return self.valid[segment][i >> 3] >> (7 - (i & 7)) & 1
@@ -118,6 +185,8 @@ def writes(path, dev, start):
     lost = 0
     for line in open(path, encoding="utf-8", errors="replace"):
         lost += "LOST" in line
+        entries = re.match(r"# entries-in-buffer/entries-written: (\d+)/(\d+)", line)
+        lost += bool(entries and entries[1] != entries[2])
         m = re.search(r"block_(?:rq_issue|bio_queue): (\d+,\d+) (\S+) (?:\d+ \(.*?\) )?(\d+) \+ (\d+)", line)
         if not m or m[1] != dev or not re.search("[WD]", m[2]) or m[4] == "0":
             continue
@@ -130,7 +199,7 @@ def writes(path, dev, start):
 
 
 def check(old, trace, dev, start):
-    written, bad, area, requests = set(), [], 0, 0
+    written, bad, area, requests, orphan = set(), [], 0, 0, [0, 0]
     for op, first, count in writes(trace, dev, start):
         requests += 1
         if first < 0 or first + count > old.blocks:
@@ -146,8 +215,14 @@ def check(old, trace, dev, start):
             else:
                 written.add(b)
                 if old.used(b):
-                    bad.append(f"{op} over used block {b}")
+                    ino, node = old.owner(b) or (None, 0)
+                    if ino in old.orphans:
+                        orphan[node] += 1
+                    else:
+                        bad.append(f"{op} over used block {b} of inode {ino}")
     print(f"{requests} requests, {area} blocks in the map, {len(written)} different blocks in the main area")
+    print(f"{len(old.orphans)} deleted files were open; {orphan[0]} of their data and {orphan[1]} of their "
+          f"node blocks were written over")
     if not requests:
         bad.append("no writes in the trace")
     return written, bad
@@ -159,12 +234,23 @@ def main():
     if command == "info":
         print(f"map {old.main} blocks = {old.main * BLOCK} bytes, partition {old.blocks} blocks")
         print(f"checkpoint {old.version:x}, flags {old.flags:#x}, SIT journal {old.journal}")
+        print(f"deleted files that were open: {len(old.orphans)}")
         print(f"used {old.valid_blocks} blocks, free segments {old.count.count(0)} of {old.segments}")
         return
     if command == "used":
         print(" ".join(str(old.count[int(s)]) for s in rest) if rest else " ".join(map(str, old.count)))
         return
-    new = Map(rest.pop(0)) if command == "after" else None
+    new = Map(rest.pop(0)) if command in ("after", "list") else None
+    if command == "list":
+        written = {b for _, first, count in writes(rest[0], rest[1], int(rest[2])) for b in range(first, first + count)}
+        start = last = None
+        for b in sorted(written & new.all_used()) + [None]:
+            if start is not None and b != last + 1:
+                print(start, last + 1 - start)
+                start = None
+            start = b if start is None else start
+            last = b
+        return
     written, bad = check(old, rest[0], rest[1], int(rest[2]))
     if new:
         if new.version <= old.version:
@@ -176,6 +262,8 @@ def main():
             bad.append(f"{len(missing)} newly used blocks were never written, first {min(missing)}")
     for line in bad[:20]:
         print("BAD", line)
+    if len(bad) > 20:
+        print(f"BAD and {len(bad) - 20} more")
     print("FAILED" if bad else "every write went to free space")
     raise SystemExit(bool(bad))
 
