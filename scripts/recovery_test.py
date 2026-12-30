@@ -4,7 +4,7 @@
 The recovery's own files stay as they are. A second archive, unpacked after the first one,
 replaces its mount tables, drops the decryption triggers and adds the guard from mini/.
 
-Usage: recovery_test.py [--guard=trial|--guard=data|--rescue] ROM_BOOT RECOVERY IMAGE MINI_BOOT EXTRA_KO_DIR OUT [KEY_TOOLS [KEY_LIST]]
+Usage: recovery_test.py [--log] [--guard=trial|--guard=data|--rescue] ROM_BOOT RECOVERY IMAGE MINI_BOOT EXTRA_KO_DIR OUT [KEY_TOOLS [KEY_LIST]]
   ROM_BOOT   header to keep (OS version and patch level must match the installed Android)
   MINI_BOOT  image from mini/build.sh, for its init program. With "-" the recovery starts
              directly and with its own USB setup, for a kernel that is known to work.
@@ -15,6 +15,7 @@ Usage: recovery_test.py [--guard=trial|--guard=data|--rescue] ROM_BOOT RECOVERY 
              found the kernel's write guard and exactly these files.
   --guard    write guard of the 6.18 kernel: "ro" (default), "trial" to open recovery_b, or, only with a
              KEY_LIST, "data": userdata stays closed until "open" is written to /proc/marble_guard.
+  --log      the 6.18 kernel saves its log to the oops partition every three seconds.
   --rescue   for the installed 6.6 kernel: neither the recovery program nor any key service, but
              the device nodes of userdata and metadata and map-restore from the directory EXTRA_KO_DIR.
 """
@@ -26,7 +27,8 @@ import struct
 import sys
 
 root = Path(__file__).resolve().parents[1]
-options = [x for x in sys.argv if x.startswith("--")]
+options = [x for x in sys.argv if x.startswith("--") and x != "--log"]
+log = b" marble_guard_log=3 nmi_watchdog=nopanic" if "--log" in sys.argv else b""
 sys.argv = [x for x in sys.argv if not x.startswith("--")]
 if not set(options) <= {"--guard=trial", "--guard=data", "--guard=ro", "--rescue"} or len(options) > 1:
     raise SystemExit(__doc__)
@@ -224,7 +226,7 @@ if head[:8] != b"ANDROID!" or image[56:60] != b"ARMd":
 struct.pack_into("<2I", head, 8, len(image), len(full))
 # The last two only mean something to 6.18: close the boot splash early and refuse storage writes.
 struct.pack_into("<1536s", head, 44, b"panic=5 qcom_dload_mode.download_mode=0 "
-                 b"msm_drm.marble_no_splash=1 marble_guard=" + mode.encode())
+                 b"msm_drm.marble_no_splash=1 marble_guard=" + mode.encode() + log)
 struct.pack_into("<I", head, 1580, 0)
 out.write_bytes(bytes(head) + tool["pad"](image, 4096) + tool["pad"](full, 4096))
 print(f"{out}: {len(files)} recovery files, {len(add)} replaced or added, ramdisk {len(full)}")
