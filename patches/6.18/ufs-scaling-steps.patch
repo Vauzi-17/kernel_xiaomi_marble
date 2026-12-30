@@ -1,0 +1,116 @@
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+index d8c6894..823ff5f 100644
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -121,6 +121,24 @@ static bool is_mcq_supported(struct ufs_hba *hba)
+ module_param(use_mcq_mode, bool, 0644);
+ MODULE_PARM_DESC(use_mcq_mode, "Control MCQ mode for controllers starting from UFSHCI 4.0. 1 - enable MCQ, 0 - disable MCQ. MCQ is enabled by default");
+ 
++static unsigned int marble_skip, marble_step_ms;
++module_param(marble_skip, uint, 0644);
++MODULE_PARM_DESC(marble_skip, "Leave out parts of a clock scaling step: 1 gear, 2 clocks (default: 0)");
++module_param(marble_step_ms, uint, 0644);
++MODULE_PARM_DESC(marble_step_ms, "Name every part of a clock scaling step and wait this long before it (default: 0, off)");
++
++/* Finding out which part stops the SoC of marble: the last line that reaches the log names it. */
++void ufshcd_marble_step(struct ufs_hba *hba, const char *what)
++{
++	unsigned int ms = READ_ONCE(marble_step_ms);
++
++	if (!ms)
++		return;
++	dev_info(hba->dev, "marble step: %s\n", what);
++	msleep(min(ms, 1000U));
++}
++EXPORT_SYMBOL_GPL(ufshcd_marble_step);
++
+ EXPORT_TRACEPOINT_SYMBOL_GPL(ufshcd_profile_hibern8);
+ EXPORT_TRACEPOINT_SYMBOL_GPL(ufshcd_profile_clk_scaling);
+ EXPORT_TRACEPOINT_SYMBOL_GPL(ufshcd_profile_clk_gating);
+@@ -1086,11 +1104,13 @@ static int ufshcd_set_clk_freq(struct ufs_hba *hba, bool scale_up)
+ 	struct ufs_clk_info *clki;
+ 	struct list_head *head = &hba->clk_list_head;
+ 
+-	if (list_empty(head))
++	if (list_empty(head) || (marble_skip & 2))
+ 		goto out;
+ 
+ 	list_for_each_entry(clki, head, list) {
+ 		if (!IS_ERR_OR_NULL(clki->clk)) {
++			if (clki->max_freq)
++				ufshcd_marble_step(hba, clki->name);
+ 			if (scale_up && clki->max_freq) {
+ 				if (clki->curr_freq == clki->max_freq)
+ 					continue;
+@@ -1404,6 +1424,10 @@ static int ufshcd_scale_gear(struct ufs_hba *hba, u32 target_gear, bool scale_up
+ 	int ret = 0;
+ 	struct ufs_pa_layer_attr new_pwr_info;
+ 
++	if (marble_skip & 1)
++		return 0;
++	ufshcd_marble_step(hba, scale_up ? "gear up" : "gear down");
++
+ 	if (target_gear) {
+ 		new_pwr_info = hba->pwr_info;
+ 		new_pwr_info.gear_tx = target_gear;
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+index ee7a7a5..aea2663 100644
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -929,10 +929,18 @@ static struct __ufs_qcom_bw_table ufs_qcom_get_bw_table(struct ufs_qcom_host *ho
+ 	}
+ }
+ 
++static bool marble_skip_icc;
++module_param(marble_skip_icc, bool, 0644);
++MODULE_PARM_DESC(marble_skip_icc, "Keep the bandwidth request when the gear changes (default: off)");
++
+ static int ufs_qcom_icc_update_bw(struct ufs_qcom_host *host)
+ {
+ 	struct __ufs_qcom_bw_table bw_table;
+ 
++	if (marble_skip_icc)
++		return 0;
++	ufshcd_marble_step(host->hba, "bandwidth");
++
+ 	bw_table = ufs_qcom_get_bw_table(host);
+ 
+ 	return ufs_qcom_icc_set_bw(host, bw_table.mem_bw, bw_table.cfg_bw);
+@@ -1885,6 +1893,7 @@ static int ufs_qcom_clk_scale_notify(struct ufs_hba *hba, bool scale_up,
+ 		return 0;
+ 
+ 	if (status == PRE_CHANGE) {
++		ufshcd_marble_step(hba, "hibern8 enter");
+ 		err = ufshcd_uic_hibern8_enter(hba);
+ 		if (err)
+ 			return err;
+@@ -1898,6 +1907,7 @@ static int ufs_qcom_clk_scale_notify(struct ufs_hba *hba, bool scale_up,
+ 			return err;
+ 		}
+ 	} else {
++		ufshcd_marble_step(hba, "core clock setting");
+ 		if (scale_up)
+ 			err = ufs_qcom_clk_scale_up_post_change(hba);
+ 		else
+@@ -1910,7 +1920,9 @@ static int ufs_qcom_clk_scale_notify(struct ufs_hba *hba, bool scale_up,
+ 		}
+ 
+ 		ufs_qcom_icc_update_bw(host);
++		ufshcd_marble_step(hba, "hibern8 exit");
+ 		ufshcd_uic_hibern8_exit(hba);
++		ufshcd_marble_step(hba, "running again");
+ 	}
+ 
+ 	return 0;
+diff --git a/include/ufs/ufshcd.h b/include/ufs/ufshcd.h
+index 3eac882..1e5425f 100644
+--- a/include/ufs/ufshcd.h
++++ b/include/ufs/ufshcd.h
+@@ -1521,6 +1521,7 @@ void ufshcd_mcq_enable(struct ufs_hba *hba);
+ void ufshcd_mcq_enable_esi(struct ufs_hba *hba);
+ void ufshcd_mcq_config_esi(struct ufs_hba *hba, struct msi_msg *msg);
+ 
++void ufshcd_marble_step(struct ufs_hba *hba, const char *what);
+ int ufshcd_opp_config_clks(struct device *dev, struct opp_table *opp_table,
+ 			   struct dev_pm_opp *opp, void *data,
+ 			   bool scaling_down);
