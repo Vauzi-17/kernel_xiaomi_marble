@@ -152,7 +152,9 @@ int main(int argc, char **argv)
 		disk = open(argv[2], O_RDWR | O_DIRECT | O_CLOEXEC);
 		need(disk >= 0, argv[2]);
 		need(start > 0 && pread(disk, now, SIZE, start + middle) == SIZE, "read of the disk");
-		if (memcmp(now, old, SIZE)) {
+		/* In trial mode the writes above went through, so compare with what is there now. */
+		need(pread(fd, new, SIZE, middle) == SIZE, "read before the disk");
+		if (memcmp(now, new, SIZE)) {
 			printf("the place on the disk is not the partition, not tried\n");
 			return 2;
 		}

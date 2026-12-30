@@ -119,10 +119,10 @@ index 0000000..3a80af3
 +#endif
 diff --git a/block/marble-guard.c b/block/marble-guard.c
 new file mode 100644
-index 0000000..2400693
+index 0000000..b898677
 --- /dev/null
 +++ b/block/marble-guard.c
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,161 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Refuses writes to the phone's storage, for tests of a new kernel next to real user data.
@@ -185,10 +185,16 @@ index 0000000..2400693
 +		pr_warn("marble-guard: refused %s, by %s[%d]\n", name, current->comm, current->pid);
 +}
 +
-+/* True if userdata cannot be written. */
-+bool marble_guard_no_data(void)
++/*
++ * True if f2fs on this device has to be read-only because userdata cannot be written. A file system
++ * on a loop or memory disk is a rehearsal; if the file behind it is in userdata, that is refused.
++ */
++bool marble_guard_no_data(struct block_device *bdev)
 +{
-+	return !marble_guard_partition_ok(mode, "userdata");
++	const char *disk = bdev->bd_disk->disk_name;
++
++	return strncmp(disk, "loop", 4) && strncmp(disk, "zram", 4) &&
++	       !marble_guard_partition_ok(mode, "userdata");
 +}
 +
 +bool marble_guard_bio(struct bio *bio)
@@ -326,7 +332,7 @@ index 22f0afe..cc84d31 100644
  
  	msgcode = bsg_request->msgcode;
 diff --git a/fs/f2fs/f2fs.h b/fs/f2fs/f2fs.h
-index bf7132e..c41d43c 100644
+index bf7132e..cac4243 100644
 --- a/fs/f2fs/f2fs.h
 +++ b/fs/f2fs/f2fs.h
 @@ -22,6 +22,7 @@
@@ -345,7 +351,7 @@ index bf7132e..c41d43c 100644
 +	 * Even a read-only mount frees orphans and writes quota files. When that is refused, f2fs
 +	 * stops itself and answers every ioctl with EIO, so tell it beforehand.
 +	 */
-+	if (marble_guard_no_data())
++	if (marble_guard_no_data(sbi->sb->s_bdev))
 +		return true;
 +
  	if (!f2fs_is_multi_device(sbi))
@@ -353,10 +359,10 @@ index bf7132e..c41d43c 100644
  
 diff --git a/include/linux/marble_guard.h b/include/linux/marble_guard.h
 new file mode 100644
-index 0000000..a85a4f7
+index 0000000..4e7cc00
 --- /dev/null
 +++ b/include/linux/marble_guard.h
-@@ -0,0 +1,15 @@
+@@ -0,0 +1,16 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _LINUX_MARBLE_GUARD_H
 +#define _LINUX_MARBLE_GUARD_H
@@ -364,9 +370,10 @@ index 0000000..a85a4f7
 +#include <linux/types.h>
 +
 +struct bio;
++struct block_device;
 +struct scsi_cmnd;
 +
-+bool marble_guard_no_data(void);
++bool marble_guard_no_data(struct block_device *bdev);
 +bool marble_guard_bio(struct bio *bio);
 +bool marble_guard_scsi(struct scsi_cmnd *cmd);
 +bool marble_guard_query(unsigned int msgcode, unsigned int function, unsigned int opcode);
