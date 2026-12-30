@@ -4,7 +4,7 @@
 The recovery's own files stay as they are. A second archive, unpacked after the first one,
 replaces its mount tables, drops the decryption triggers and adds the guard from mini/.
 
-Usage: recovery_test.py ROM_BOOT RECOVERY IMAGE MINI_BOOT EXTRA_KO_DIR OUT [KEY_TOOLS [KEY_LIST]]
+Usage: recovery_test.py [--guard=trial|--rescue] ROM_BOOT RECOVERY IMAGE MINI_BOOT EXTRA_KO_DIR OUT [KEY_TOOLS [KEY_LIST]]
   ROM_BOOT   header to keep (OS version and patch level must match the installed Android)
   MINI_BOOT  image from mini/build.sh, for its init program. With "-" the recovery starts
              directly and with its own USB setup, for a kernel that is known to work.
@@ -13,6 +13,9 @@ Usage: recovery_test.py ROM_BOOT RECOVERY IMAGE MINI_BOOT EXTRA_KO_DIR OUT [KEY_
   KEY_LIST   "sha256 name" of the files in /metadata/vold/metadata_encryption/key. With it the
              recovery does start and opens the real /data, mounted read-only, after mini/data-gate.sh
              found the kernel's write guard and exactly these files.
+  --guard    write guard of the 6.18 kernel: "ro" (default), or "trial" to open recovery_b.
+  --rescue   for the installed 6.6 kernel: neither the recovery program nor any key service, but
+             the device node of userdata and map-restore from the directory EXTRA_KO_DIR.
 """
 from pathlib import Path
 import hashlib
@@ -22,9 +25,17 @@ import struct
 import sys
 
 root = Path(__file__).resolve().parents[1]
+options = [x for x in sys.argv if x.startswith("--")]
+sys.argv = [x for x in sys.argv if not x.startswith("--")]
+if not set(options) <= {"--guard=trial", "--guard=ro", "--rescue"} or len(options) > 1:
+    raise SystemExit(__doc__)
+rescue = options == ["--rescue"]
+mode = "trial" if options == ["--guard=trial"] else "ro"
 rom, recovery, kernel, mini, extra, out = (Path(x) for x in sys.argv[1:7])
 keys = Path(sys.argv[7]) if len(sys.argv) > 7 else None
 data = Path(sys.argv[8]).read_text() if len(sys.argv) > 8 else ""
+if (options and keys) or (rescue and str(mini) != "-"):
+    raise SystemExit("these options do not go together")
 if data and (len(data.splitlines()) != 4 or not re.fullmatch(r"(?:[0-9a-f]{64} [a-z_]+\n){4}", data)):
     raise SystemExit("KEY_LIST does not name the four files of the key")
 sys.argv = ["vboot_tool.py"]
@@ -145,6 +156,21 @@ else:
     boot = tool["cpio_read"](tool["lz4_unpack"](ramdisk(mini)))
     add |= {"init": (0o100750, boot["init"][1]), "init.android": files["init"], "extra": (0o40755, b"")}
     add |= {f"extra/{n}": (0o100644, (extra / n).read_bytes()) for n in ("block2mtd.ko", "mtdoops.ko")}
+
+
+def without_program():
+    service = text("init.recovery.service.rc")
+    if service.count("service recovery /system/bin/recovery\n") != 1:
+        raise SystemExit("unexpected init.recovery.service.rc")
+    return files["init.recovery.service.rc"][0], service.replace(
+        "service recovery /system/bin/recovery\n",
+        "service recovery /system/bin/recovery\n    disabled\n").encode()
+
+
+if rescue:
+    add |= {"rescue": (0o100644, b""), "init.recovery.service.rc": without_program(),
+            "map-restore": (0o100755, (extra / "map-restore").read_bytes()),
+            "first_stage_ramdisk/fstab.qcom": (0o100644, b"# Rescue image: nothing to mount.\n")}
 if keys:
     # The real versions, so that the security chip sees the same ones as with the installed Android.
     # Header: 7 bits each for a.b.c, then years since 2000 (7 bits) and month (4 bits).
@@ -158,11 +184,6 @@ if keys:
             raise SystemExit(f"{name} not found once")
     # The test stops the recovery program anyway. Without it nothing takes over the screen from the
     # bootloader, which sometimes makes the display driver panic on 6.18.
-    service = text("init.recovery.service.rc")
-    if service.count("service recovery /system/bin/recovery\n") != 1:
-        raise SystemExit("unexpected init.recovery.service.rc")
-    service = service.replace("service recovery /system/bin/recovery\n",
-                              "service recovery /system/bin/recovery\n    disabled\n")
     library = "vendor/lib64/librpmb.so"
     locked = runpy.run_path(str(root / "scripts/rpmb_readonly.py"), run_name="library")["patch"](files[library][1])
     # Gatekeeper can clear the record of the PIN, so its service is not in this image. The client
@@ -177,7 +198,7 @@ if keys:
     if "gatekeeper" in code(body):
         raise SystemExit("gatekeeper is left")
     add |= {"prop.default": (files["prop.default"][0], props.encode()),
-            "init.recovery.service.rc": (files["init.recovery.service.rc"][0], service.encode()),
+            "init.recovery.service.rc": without_program(),
             library: (files[library][0], locked),
             "init.recovery.qcom_decrypt.fbe.rc": (files["init.recovery.qcom_decrypt.fbe.rc"][0], body.encode()),
             "first_stage_ramdisk/fstab.qcom": (0o100644, b"# Test image: nothing to mount.\n"),
@@ -202,7 +223,7 @@ if head[:8] != b"ANDROID!" or image[56:60] != b"ARMd":
 struct.pack_into("<2I", head, 8, len(image), len(full))
 # The last two only mean something to 6.18: close the boot splash early and refuse storage writes.
 struct.pack_into("<1536s", head, 44, b"panic=5 qcom_dload_mode.download_mode=0 "
-                 b"msm_drm.marble_no_splash=1 marble_guard=ro")
+                 b"msm_drm.marble_no_splash=1 marble_guard=" + mode.encode())
 struct.pack_into("<I", head, 1580, 0)
 out.write_bytes(bytes(head) + tool["pad"](image, 4096) + tool["pad"](full, 4096))
 print(f"{out}: {len(files)} recovery files, {len(add)} replaced or added, ramdisk {len(full)}")

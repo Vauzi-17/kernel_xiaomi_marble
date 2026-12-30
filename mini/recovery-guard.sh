@@ -8,6 +8,8 @@ log=/dev/block/by-name/oops
 say() { echo "<4>guard: $*" > /dev/kmsg; }
 missing() { for p in $names; do [ -b /dev/block/by-name/$p ] || echo $p; done; }
 bad=0
+# The rescue image writes the saved map of userdata back. It has no recovery program and no keys.
+[ -e /rescue ] && names=${names#userdata }
 mounted='.*'
 if [ -e /data-test.sha ]; then
   # This image opens the real /data to read it. Only with a kernel that refuses every write.

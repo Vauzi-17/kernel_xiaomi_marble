@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Puts the saved map of an f2fs partition back: map-restore LABEL|/dev/block/{zram,loop}N FILE BLOCKS
+ *
+ * Writes FILE to the start of the partition and reads it back. Refuses if the size does not match,
+ * if the partition does not have the label, is mounted or in use, or if FILE holds a plain f2fs
+ * superblock although the partition is a real one: there the map is encrypted.
+ */
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/fs.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <unistd.h>
+
+#define PIECE (4 << 20)
+
+static void stop(const char *what)
+{
+	printf("STOP: %s: %s\n", what, errno ? strerror(errno) : "refused");
+	exit(1);
+}
+
+int main(int argc, char **argv)
+{
+	char node[256], path[300], line[256], label[64] = "";
+	unsigned long long size = 0, done, blocks;
+	unsigned char *want, *got;
+	struct dirent *entry;
+	struct stat st;
+	int file, disk, test;
+	FILE *info;
+	DIR *dir;
+
+	if (argc != 4)
+		return printf("usage: map-restore LABEL|/dev/block/zramN FILE BLOCKS\n"), 2;
+	/* A stand-in in memory for rehearsals. */
+	test = !strncmp(argv[1], "/dev/block/zram", 15) || !strncmp(argv[1], "/dev/block/loop", 15);
+	snprintf(node, sizeof(node), test ? "%s" : "/dev/block/by-name/%s", argv[1]);
+	blocks = strtoull(argv[3], NULL, 10);
+	file = open(argv[2], O_RDONLY | O_CLOEXEC);
+	if (file < 0 || fstat(file, &st))
+		stop(argv[2]);
+	errno = 0;
+	if (!blocks || blocks % 512 || (unsigned long long)st.st_size != blocks * 4096)
+		stop("size of the file");
+	/* O_EXCL fails while anything has the partition mounted or mapped. */
+	disk = open(node, O_RDWR | O_EXCL | O_DIRECT | O_CLOEXEC);
+	if (disk < 0 || fstat(disk, &st))
+		stop(node);
+	if (!S_ISBLK(st.st_mode) || ioctl(disk, BLKGETSIZE64, &size))
+		stop("not a disk");
+	if (size <= blocks * 4096)
+		stop("partition is too small");
+	snprintf(path, sizeof(path), "/sys/dev/block/%u:%u/uevent", major(st.st_rdev), minor(st.st_rdev));
+	info = fopen(path, "r");
+	if (!info)
+		stop(path);
+	while (fgets(line, sizeof(line), info))
+		sscanf(line, "PARTNAME=%63s", label);
+	fclose(info);
+	errno = 0;
+	if (!test && strcmp(label, argv[1]))
+		stop("label of the partition");
+	snprintf(path, sizeof(path), "/sys/dev/block/%u:%u/holders", major(st.st_rdev), minor(st.st_rdev));
+	dir = opendir(path);
+	while (dir && (entry = readdir(dir)))
+		if (entry->d_name[0] != '.')
+			stop("partition is mapped");
+	if (posix_memalign((void **)&want, 4096, PIECE) || posix_memalign((void **)&got, 4096, PIECE))
+		stop("memory");
+	if (pread(file, want, 4096, 0) != 4096)
+		stop("read file");
+	if (!test && !memcmp(want + 1024, "\x10\x20\xf5\xf2", 4))
+		stop("this map is not encrypted");
+	/* The superblocks and checkpoints last, so that an interrupted run is not taken for a good one. */
+	for (done = blocks * 4096; done;) {
+		unsigned long long at = done > PIECE ? (done - 1) / PIECE * PIECE : 0;
+		size_t n = done - at;
+
+		if (pread(file, want, n, at) != (ssize_t)n)
+			stop("read file");
+		if (pwrite(disk, want, n, at) != (ssize_t)n)
+			stop("write");
+		done = at;
+	}
+	if (fsync(disk) || ioctl(disk, BLKFLSBUF, 0))
+		stop("flush");
+	for (done = 0; done < blocks * 4096; done += PIECE) {
+		size_t n = blocks * 4096 - done < PIECE ? blocks * 4096 - done : PIECE;
+
+		if (pread(file, want, n, done) != (ssize_t)n || pread(disk, got, n, done) != (ssize_t)n)
+			stop("read back");
+		errno = 0;
+		if (memcmp(want, got, n))
+			stop("the partition reads back differently");
+	}
+	printf("restored %llu blocks to %s, read back equal\n", blocks, node);
+	return 0;
+}
