@@ -1,0 +1,14 @@
+diff --git a/net/qrtr/ns.c b/net/qrtr/ns.c
+index a10e8de..271ea1b 100644
+--- a/net/qrtr/ns.c
++++ b/net/qrtr/ns.c
+@@ -80,7 +80,8 @@ struct qrtr_node {
+ /* Max lookup limit is chosen based on the current platform requirements. If the
+  * requirement changes in the future, this value can be increased.
+  */
+-#define QRTR_NS_MAX_LOOKUPS 64
++/* marble: every sensor of the sensor HAL opens its own lookup, 64 is not enough (6.6 has 128) */
++#define QRTR_NS_MAX_LOOKUPS 128
+ 
+ /* Max nodes limit is chosen based on the current platform requirements.
+  * If the requirement changes in the future, this value can be increased.
