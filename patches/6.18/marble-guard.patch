@@ -109,10 +109,10 @@ index 0000000..4e0720b
 +#endif
 diff --git a/block/marble-guard.c b/block/marble-guard.c
 new file mode 100644
-index 0000000..2a30522
+index 0000000..3ecbfa2
 --- /dev/null
 +++ b/block/marble-guard.c
-@@ -0,0 +1,148 @@
+@@ -0,0 +1,155 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Refuses writes to the phone's storage, for tests of a new kernel next to real user data.
@@ -120,7 +120,8 @@ index 0000000..2a30522
 + * Every partition is refused except the ones in marble-guard-rules.h, and so are writes to a whole
 + * disk, writes to the RPMB (record of the PIN, key versions) and unknown direct commands. The mode
 + * comes from marble_guard= on the command line and cannot be changed later. Without it the
-+ * strictest mode is used. State and counts: /proc/marble_guard.
++ * strictest mode is used. f2fs is told that the disk is read-only while userdata is refused. State
++ * and counts: /proc/marble_guard.
 + */
 +#include <linux/blkdev.h>
 +#include <linux/init.h>
@@ -172,6 +173,12 @@ index 0000000..2a30522
 +	/* The first ones of each kind, the rest is only counted. */
 +	if (count && count <= 3)
 +		pr_warn("marble-guard: refused %s, by %s[%d]\n", name, current->comm, current->pid);
++}
++
++/* True if userdata cannot be written. */
++bool marble_guard_no_data(void)
++{
++	return !marble_guard_partition_ok(mode, "userdata");
 +}
 +
 +bool marble_guard_bio(struct bio *bio)
@@ -308,12 +315,38 @@ index 22f0afe..cc84d31 100644
  	ufshcd_rpm_get_sync(hba);
  
  	msgcode = bsg_request->msgcode;
+diff --git a/fs/f2fs/f2fs.h b/fs/f2fs/f2fs.h
+index bf7132e..c41d43c 100644
+--- a/fs/f2fs/f2fs.h
++++ b/fs/f2fs/f2fs.h
+@@ -22,6 +22,7 @@
+ #include <linux/vmalloc.h>
+ #include <linux/bio.h>
+ #include <linux/blkdev.h>
++#include <linux/marble_guard.h>
+ #include <linux/quotaops.h>
+ #include <linux/part_stat.h>
+ #include <linux/rw_hint.h>
+@@ -5123,6 +5124,13 @@ static inline bool f2fs_hw_is_readonly(struct f2fs_sb_info *sbi)
+ {
+ 	int i;
+ 
++	/*
++	 * Even a read-only mount frees orphans and writes quota files. When that is refused, f2fs
++	 * stops itself and answers every ioctl with EIO, so tell it beforehand.
++	 */
++	if (marble_guard_no_data())
++		return true;
++
+ 	if (!f2fs_is_multi_device(sbi))
+ 		return bdev_read_only(sbi->sb->s_bdev);
+ 
 diff --git a/include/linux/marble_guard.h b/include/linux/marble_guard.h
 new file mode 100644
-index 0000000..3c590d4
+index 0000000..a85a4f7
 --- /dev/null
 +++ b/include/linux/marble_guard.h
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,15 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _LINUX_MARBLE_GUARD_H
 +#define _LINUX_MARBLE_GUARD_H
@@ -323,6 +356,7 @@ index 0000000..3c590d4
 +struct bio;
 +struct scsi_cmnd;
 +
++bool marble_guard_no_data(void);
 +bool marble_guard_bio(struct bio *bio);
 +bool marble_guard_scsi(struct scsi_cmnd *cmd);
 +bool marble_guard_query(unsigned int msgcode, unsigned int function, unsigned int opcode);
