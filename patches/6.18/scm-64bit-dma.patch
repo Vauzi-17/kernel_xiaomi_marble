@@ -1,0 +1,19 @@
+diff --git a/drivers/firmware/qcom/qcom_scm.c b/drivers/firmware/qcom/qcom_scm.c
+index e777b7c..3c45b84 100644
+--- a/drivers/firmware/qcom/qcom_scm.c
++++ b/drivers/firmware/qcom/qcom_scm.c
+@@ -2376,6 +2376,14 @@ static int qcom_scm_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
++	/*
++	 * marble starts with disable_dma32=on: no zone promises memory below 4 GiB, so with
++	 * the default 32 bit mask a one page allocation only works by luck.
++	 */
++	ret = dma_set_mask_and_coherent(scm->dev, DMA_BIT_MASK(64));
++	if (ret)
++		return ret;
++
+ 	ret = of_reserved_mem_device_init(scm->dev);
+ 	if (ret && ret != -ENODEV)
+ 		return dev_err_probe(scm->dev, ret,
