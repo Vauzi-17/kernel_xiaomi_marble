@@ -1,0 +1,121 @@
+diff --git a/block/marble-guard.c b/block/marble-guard.c
+--- a/block/marble-guard.c
++++ b/block/marble-guard.c
+@@ -12,16 +12,21 @@
+  * marble_guard_limit=SECONDS restarts to the bootloader that long after the start, also when
+  * nothing answers any more. After an oops in mode "android" everything is refused at once, and the
+  * restart follows in five seconds, which mtdoops needs to keep the log. A panic would lose it.
++ *
++ * marble_guard_log=SECONDS saves the kernel log that often, for a phone that freezes and is then reset
++ * by its watchdog.
+  */
+ #include <linux/blkdev.h>
+ #include <linux/delay.h>
+ #include <linux/init.h>
+ #include <linux/kmsg_dump.h>
++#include <linux/kthread.h>
+ #include <linux/marble_guard.h>
+ #include <linux/mutex.h>
+ #include <linux/proc_fs.h>
+ #include <linux/reboot.h>
+ #include <linux/scatterlist.h>
++#include <linux/sched/debug.h>
+ #include <linux/seq_file.h>
+ #include <linux/spinlock.h>
+ #include <linux/string.h>
+@@ -56,6 +61,52 @@ static int __init marble_guard_limit_setup(char *text)
+ }
+ __setup("marble_guard_limit=", marble_guard_limit_setup);
+ 
++static unsigned int log_every;
++
++static int __init marble_guard_log_setup(char *text)
++{
++	return !kstrtouint(text, 10, &log_every);
++}
++__setup("marble_guard_log=", marble_guard_log_setup);
++
++/* Two savers in turn on different CPUs, so that one stuck CPU does not stop the saving. */
++static const int saver_cpu[] = { 1, 5 };
++static struct task_struct *saver[ARRAY_SIZE(saver_cpu)];
++
++static int marble_guard_save(void *data)
++{
++	long index = (long)data;
++	unsigned int round = 0;
++
++	msleep(10000 + index * log_every * 1000);
++	while (!kthread_should_stop()) {
++		/* Tasks that wait for a device. The ROM switches the kernel's own check off. */
++		if (round++ % 4 == 3)
++			show_state_filter(TASK_UNINTERRUPTIBLE);
++		kmsg_dump(KMSG_DUMP_OOPS);
++		msleep(ARRAY_SIZE(saver_cpu) * log_every * 1000);
++	}
++	return 0;
++}
++
++static void __init marble_guard_start_savers(void)
++{
++	long i;
++
++	for (i = 0; i < ARRAY_SIZE(saver_cpu); i++) {
++		struct task_struct *task = kthread_create_on_cpu(marble_guard_save, (void *)i,
++								 saver_cpu[i], "marble-log/%u");
++
++		if (IS_ERR(task)) {
++			pr_warn("marble-guard: no log saver on CPU %d\n", saver_cpu[i]);
++			continue;
++		}
++		saver[i] = task;
++		wake_up_process(task);
++	}
++	pr_info("marble-guard: log saved every %u seconds\n", log_every);
++}
++
+ static atomic_t oopsed = ATOMIC_INIT(0);
+ 
+ static void marble_guard_limit_reached(struct work_struct *work)
+@@ -78,6 +129,9 @@ static DECLARE_DELAYED_WORK(limit_work, marble_guard_limit_reached);
+ 
+ static void marble_guard_oops(struct kmsg_dumper *dumper, struct kmsg_dump_detail *detail)
+ {
++	/* Only a saved log, no oops. */
++	if (current == saver[0] || current == saver[1])
++		return;
+ 	if (atomic_xchg(&oopsed, 1))
+ 		return;
+ 	WRITE_ONCE(mode, MARBLE_GUARD_RO);
+@@ -260,6 +314,8 @@ static int __init marble_guard_init(void)
+ 	}
+ 	if (mode == MARBLE_GUARD_ANDROID)
+ 		kmsg_dump_register(&oops_dumper);
++	if (log_every)
++		marble_guard_start_savers();
+ 	return 0;
+ }
+ device_initcall(marble_guard_init);
+diff --git a/drivers/mtd/mtdoops.c b/drivers/mtd/mtdoops.c
+--- a/drivers/mtd/mtdoops.c
++++ b/drivers/mtd/mtdoops.c
+@@ -227,6 +227,9 @@ static void mtdoops_write(struct mtdoops_context *cxt, int panic)
+ 	if (retlen != record_size || ret < 0)
+ 		pr_err("write failure at %ld (%td of %ld written), error %d\n",
+ 		       cxt->nextpage * record_size, retlen, record_size, ret);
++	/* block2mtd only marks its pages dirty, and a phone that is reset loses those. */
++	if (!panic)
++		mtd_sync(mtd);
+ 	mark_page_used(cxt, cxt->nextpage);
+ 	memset(cxt->oops_buf, 0xff, record_size);
+ 
+@@ -322,8 +325,8 @@ static void mtdoops_do_dump(struct kmsg_dumper *dumper,
+ 		/* Panics must be written immediately */
+ 		mtdoops_write(cxt, 1);
+ 	} else {
+-		/* For other cases, schedule work to write it "nicely" */
+-		schedule_work(&cxt->work_write);
++		/* For other cases, schedule work to write it "nicely", not on a CPU that may be stuck */
++		queue_work(system_unbound_wq, &cxt->work_write);
+ 	}
+ }
+ 
