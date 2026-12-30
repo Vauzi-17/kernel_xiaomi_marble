@@ -119,39 +119,48 @@ index 0000000..3a80af3
 +#endif
 diff --git a/block/marble-guard.c b/block/marble-guard.c
 new file mode 100644
-index 0000000..b898677
+index 0000000..5aea6a4
 --- /dev/null
 +++ b/block/marble-guard.c
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,207 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Refuses writes to the phone's storage, for tests of a new kernel next to real user data.
 + *
 + * Every partition is refused except the ones in marble-guard-rules.h, and so are writes to a whole
 + * disk, writes to the RPMB (record of the PIN, key versions) and unknown direct commands. The mode
-+ * comes from marble_guard= on the command line and cannot be changed later. Without it the
-+ * strictest mode is used. f2fs is told that the disk is read-only while userdata is refused. State
++ * comes from marble_guard= on the command line. Without it the strictest mode is used. "data" also
++ * starts as the strictest one, until root writes "open" to /proc/marble_guard, which works once;
++ * "close" goes back for good. The other modes cannot be changed. f2fs is told that the disk is read-only while userdata is refused. State
 + * and counts: /proc/marble_guard.
 + */
 +#include <linux/blkdev.h>
 +#include <linux/init.h>
 +#include <linux/marble_guard.h>
++#include <linux/mutex.h>
 +#include <linux/proc_fs.h>
 +#include <linux/scatterlist.h>
 +#include <linux/seq_file.h>
 +#include <linux/spinlock.h>
 +#include <linux/string.h>
++#include <linux/uaccess.h>
 +#include <scsi/scsi_cmnd.h>
 +#include <scsi/scsi_device.h>
 +#include <scsi/scsi_proto.h>
 +
 +#include "marble-guard-rules.h"
 +
-+static enum marble_guard_mode mode __ro_after_init = MARBLE_GUARD_RO;
++static enum marble_guard_mode mode = MARBLE_GUARD_RO;
++static bool data_waits;
++static DEFINE_MUTEX(mode_lock);
 +
 +static int __init marble_guard_setup(char *text)
 +{
 +	mode = marble_guard_parse(text);
++	if (mode == MARBLE_GUARD_DATA) {
++		mode = MARBLE_GUARD_RO;
++		data_waits = true;
++	}
 +	return 1;
 +}
 +__setup("marble_guard=", marble_guard_setup);
@@ -194,7 +203,7 @@ index 0000000..b898677
 +	const char *disk = bdev->bd_disk->disk_name;
 +
 +	return strncmp(disk, "loop", 4) && strncmp(disk, "zram", 4) &&
-+	       !marble_guard_partition_ok(mode, "userdata");
++	       !marble_guard_partition_ok(READ_ONCE(mode), "userdata");
 +}
 +
 +bool marble_guard_bio(struct bio *bio)
@@ -214,7 +223,7 @@ index 0000000..b898677
 +		return true;
 +	if (bdev_is_partition(bdev) && bdev->bd_meta_info && bdev->bd_meta_info->volname[0])
 +		label = (const char *)bdev->bd_meta_info->volname;
-+	if (marble_guard_partition_ok(mode, label))
++	if (marble_guard_partition_ok(READ_ONCE(mode), label))
 +		return true;
 +	snprintf(name, sizeof(name), "op %u to %s", bio_op(bio), label ?: disk);
 +	marble_guard_refuse(name);
@@ -268,7 +277,9 @@ index 0000000..b898677
 +	unsigned long flags;
 +	int i;
 +
-+	seq_printf(m, "mode %s\n", marble_guard_mode_name(mode));
++	seq_printf(m, "mode %s\n", marble_guard_mode_name(READ_ONCE(mode)));
++	if (READ_ONCE(data_waits))
++		seq_puts(m, "waiting data\n");
 +	spin_lock_irqsave(&refused_lock, flags);
 +	for (i = 0; i < ARRAY_SIZE(refused) && refused[i].count; i++)
 +		seq_printf(m, "refused %lu %s\n", refused[i].count, refused[i].name);
@@ -277,10 +288,45 @@ index 0000000..b898677
 +	return 0;
 +}
 +
++static int marble_guard_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, marble_guard_show, NULL);
++}
++
++static ssize_t marble_guard_write(struct file *file, const char __user *user, size_t len, loff_t *pos)
++{
++	char text[8] = "";
++	bool open;
++
++	if (!len || len >= sizeof(text))
++		return -EINVAL;
++	if (copy_from_user(text, user, len))
++		return -EFAULT;
++	open = sysfs_streq(text, "open");
++	if (!open && !sysfs_streq(text, "close"))
++		return -EINVAL;
++	guard(mutex)(&mode_lock);
++	if (open ? !data_waits : mode != MARBLE_GUARD_DATA && !data_waits)
++		return -EPERM;
++	WRITE_ONCE(data_waits, false);
++	WRITE_ONCE(mode, open ? MARBLE_GUARD_DATA : MARBLE_GUARD_RO);
++	pr_warn("marble-guard: mode %s now, by %s[%d]\n", marble_guard_mode_name(mode), current->comm,
++		current->pid);
++	return len;
++}
++
++static const struct proc_ops marble_guard_ops = {
++	.proc_open	= marble_guard_open,
++	.proc_read	= seq_read,
++	.proc_write	= marble_guard_write,
++	.proc_lseek	= seq_lseek,
++	.proc_release	= single_release,
++};
++
 +static int __init marble_guard_init(void)
 +{
-+	pr_info("marble-guard: mode %s\n", marble_guard_mode_name(mode));
-+	proc_create_single("marble_guard", 0444, NULL, marble_guard_show);
++	pr_info("marble-guard: mode %s%s\n", marble_guard_mode_name(mode), data_waits ? ", data waits" : "");
++	proc_create("marble_guard", 0644, NULL, &marble_guard_ops);
 +	return 0;
 +}
 +device_initcall(marble_guard_init);
