@@ -4,12 +4,15 @@
 The recovery's own files stay as they are. A second archive, unpacked after the first one,
 replaces its mount tables, drops the decryption triggers and adds the guard from mini/.
 
-Usage: recovery_test.py ROM_BOOT RECOVERY IMAGE MINI_BOOT EXTRA_KO_DIR OUT [KEY_TOOLS]
+Usage: recovery_test.py ROM_BOOT RECOVERY IMAGE MINI_BOOT EXTRA_KO_DIR OUT [KEY_TOOLS [KEY_LIST]]
   ROM_BOOT   header to keep (OS version and patch level must match the installed Android)
   MINI_BOOT  image from mini/build.sh, for its init program. With "-" the recovery starts
              directly and with its own USB setup, for a kernel that is known to work.
   KEY_TOOLS  directory with rpmb-counter: adds mini/key-test.sh and a librpmb.so that cannot write.
              The recovery program itself is not started then.
+  KEY_LIST   "sha256 name" of the files in /metadata/vold/metadata_encryption/key. With it the
+             recovery does start and opens the real /data, mounted read-only, after mini/data-gate.sh
+             found the kernel's write guard and exactly these files.
 """
 from pathlib import Path
 import hashlib
@@ -21,6 +24,9 @@ import sys
 root = Path(__file__).resolve().parents[1]
 rom, recovery, kernel, mini, extra, out = (Path(x) for x in sys.argv[1:7])
 keys = Path(sys.argv[7]) if len(sys.argv) > 7 else None
+data = Path(sys.argv[8]).read_text() if len(sys.argv) > 8 else ""
+if data and (len(data.splitlines()) != 4 or not re.fullmatch(r"(?:[0-9a-f]{64} [a-z_]+\n){4}", data)):
+    raise SystemExit("KEY_LIST does not name the four files of the key")
 sys.argv = ["vboot_tool.py"]
 tool = runpy.run_path(str(root / "scripts/vboot_tool.py"), run_name="library")
 PRIVATE = r"userdata|metadata|misc|persist|/frp|by-name/frp|rescue|/data|modemst|\bfsg\b|\bfsc\b|/efs"
@@ -44,6 +50,19 @@ code = lambda body: "\n".join(x for x in body.split("\n") if not x.lstrip().star
 NO_DATA = "/dev/block/by-name/nodata /data ext4 ro defaults\n"
 fstab = ("# Test image: nothing to mount.\n"
          "/dev/block/bootdevice/by-name/boot /boot emmc defaults slotselect\n" + NO_DATA)
+if data:
+    # The two lines as the recovery has them, but read-only, without the journals and without
+    # everything that checks, formats or enlarges.
+    NO_DATA = ("/dev/block/by-name/metadata /metadata ext4 ro,noload,noatime,nosuid,nodev wait\n"
+               "/dev/block/bootdevice/by-name/userdata /data f2fs "
+               "ro,norecovery,noatime,nosuid,nodev,inlinecrypt latemount,wait,"
+               "fileencryption=aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized+wrappedkey_v0,"
+               "keydirectory=/metadata/vold/metadata_encryption,"
+               "metadata_encryption=aes-256-xts:wrappedkey_v0\n")
+    fstab = fstab.replace("/dev/block/by-name/nodata /data ext4 ro defaults\n", NO_DATA)
+    for part in ("aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized+wrappedkey_v0", "=aes-256-xts:wrappedkey_v0"):
+        if part not in text("system/etc/recovery.fstab"):
+            raise SystemExit("the recovery describes the encryption differently")
 flags = "\n".join(x for x in text("system/etc/twrp.flags").split("\n")
                   if x.startswith("#") or not re.search(PRIVATE + "|mapper|^/mi_ext", x))
 rc = text("init.recovery.qcom.rc")
@@ -95,6 +114,15 @@ for name in ("system/etc/recovery.fstab", "system/etc/twrp.flags"):
         raise SystemExit(f"{name} still refers to user data")
 if any(re.search(r"(?m)^\s*(start|class_start|install_keyring)\b", body) for body in security.values()):
     raise SystemExit("a decryption trigger is left")
+if data:
+    # Here they have to stay, all but the ones for gatekeeper.
+    security = {name: text(name) for name in security}
+    name = "init.recovery.qcom_decrypt.fbe.rc"
+    security[name], count = re.subn(r"(?m)^on property:vendor\.sys\.listeners\.registered=true\n"
+                                    r"\s+start gatekeeper-1-0-qti\n|^\s+stop gatekeeper-1-0-qti\n", "", security[name])
+    if count != 2:
+        raise SystemExit(f"unexpected {name}")
+    new |= security
 add = {name: (files[name][0], body.encode()) for name, body in new.items()}
 add |= {"guard.sh": (0o100755, (root / "mini/recovery-guard.sh").read_bytes()),
         "report.sh": (0o100755, (root / "mini/recovery-report.sh").read_bytes())}
@@ -133,7 +161,7 @@ if keys:
             raise SystemExit(f"{name} not found")
         add[name] = (0o100644, b"")
     body = security["init.recovery.qcom_decrypt.fbe.rc"]
-    body = re.sub(r"(?m)^service (?:gatekeeper|keystore).*\n(?:[ \t]+.*\n)*", "", body)
+    body = re.sub(rf"(?m)^service (?:gatekeeper{'' if data else '|keystore'}).*\n(?:[ \t]+.*\n)*", "", body)
     if "gatekeeper" in code(body):
         raise SystemExit("gatekeeper is left")
     add |= {"prop.default": (files["prop.default"][0], props.encode()),
@@ -144,6 +172,14 @@ if keys:
             "key-test.sh": (0o100755, (root / "mini/key-test.sh").read_bytes()),
             "key-test.sha": (0o100644, hashlib.sha256(locked).hexdigest().encode() + b"\n"),
             "rpmb-counter": (0o100755, (keys / "rpmb-counter").read_bytes())}
+if data:
+    script = "system/bin/prepdecrypt.sh"
+    for name in ("init.recovery.service.rc", "key-test.sh", "key-test.sha"):
+        del add[name]
+    add |= {script: (files[script][0], (root / "mini/data-gate.sh").read_bytes()),
+            "system/bin/prepdecrypt.real.sh": files[script],
+            "data-test.sha": (0o100644, data.encode()),
+            "data-test.rpmb": (0o100644, hashlib.sha256(locked).hexdigest().encode() + b"\n")}
 full = old + tool["lz4_pack"](tool["cpio_write"](add))
 
 image, head = kernel.read_bytes(), bytearray(rom.read_bytes()[:4096])

@@ -8,6 +8,13 @@ log=/dev/block/by-name/oops
 say() { echo "<4>guard: $*" > /dev/kmsg; }
 missing() { for p in $names; do [ -b /dev/block/by-name/$p ] || echo $p; done; }
 bad=0
+mounted='.*'
+if [ -e /data-test.sha ]; then
+  # This image opens the real /data to read it. Only with a kernel that refuses every write.
+  names=${names#userdata metadata }
+  mounted='rw,.*'
+  [ "$(head -n 1 /proc/marble_guard)" = "mode ro" ] || { say "the kernel does not refuse writes"; bad=1; }
+fi
 if [ "$1" != again ]; then
   # Without an fstab, init does not wait for the storage. The phone has all of these, and one that
   # appears after this script would come back.
@@ -22,7 +29,7 @@ for p in $names; do
   for d in $links; do rm -f $d/$p; done
   [ -e "$node" ] && [ "$node" != /dev/block/by-name/$p ] && { say "$p still at $node"; bad=1; }
 done
-grep -E " /(data|metadata|persist|cache) (f2fs|ext4) " /proc/mounts && { say "a data partition is mounted"; bad=1; }
+grep -E " /(data|metadata|persist|cache) (f2fs|ext4) $mounted" /proc/mounts && { say "a data partition is mounted"; bad=1; }
 [ $bad = 0 ] && { [ "$1" = again ] || say "locked: $names"; exit 0; }
 say "not safe, going to fastboot"
 # The reason would be lost, so keep the kernel log in record 5 of the phone's own log partition.
