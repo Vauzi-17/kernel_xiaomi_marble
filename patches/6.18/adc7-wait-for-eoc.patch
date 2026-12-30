@@ -1,40 +1,66 @@
 diff --git a/drivers/iio/adc/qcom-spmi-adc5.c b/drivers/iio/adc/qcom-spmi-adc5.c
-index af3c2f6..62efa14 100644
+index af3c2f6..3096036 100644
 --- a/drivers/iio/adc/qcom-spmi-adc5.c
 +++ b/drivers/iio/adc/qcom-spmi-adc5.c
-@@ -87,7 +87,8 @@
+@@ -87,7 +87,9 @@
  /* For PMIC7 */
  #define ADC_APP_SID				0x40
  #define ADC_APP_SID_MASK			GENMASK(3, 0)
 -#define ADC7_CONV_TIMEOUT			msecs_to_jiffies(10)
-+/* A request to a PMIC that does not answer keeps the arbiter busy for up to 500 ms. */
-+#define ADC7_CONV_TIMEOUT			msecs_to_jiffies(501)
++#define ADC7_CONV_STEP				msecs_to_jiffies(20)
++/* A PMIC that does not answer keeps a request open for about 500 ms. */
++#define ADC7_CONV_TIMEOUT			msecs_to_jiffies(1000)
  
  enum adc5_cal_method {
  	ADC5_NO_CAL = 0,
-@@ -369,7 +370,12 @@ static int adc7_do_conversion(struct adc5_chip *adc,
- 	}
+@@ -357,6 +359,7 @@ static int adc7_do_conversion(struct adc5_chip *adc,
+ 			struct iio_chan_spec const *chan,
+ 			u16 *data_volt, u16 *data_cur)
+ {
++	unsigned long end;
+ 	int ret;
+ 	u8 status;
  
- 	/* No support for polling mode at present */
--	wait_for_completion_timeout(&adc->complete, ADC7_CONV_TIMEOUT);
-+	if (!wait_for_completion_timeout(&adc->complete, ADC7_CONV_TIMEOUT)) {
-+		dev_err_ratelimited(adc->dev, "ADC channel %s timed out\n",
-+				    prop->channel_name);
-+		ret = -ETIMEDOUT;
-+		goto unlock;
-+	}
- 
- 	ret = adc5_read(adc, ADC5_USR_STATUS1, &status, 1);
- 	if (ret)
-@@ -381,6 +387,14 @@ static int adc7_do_conversion(struct adc5_chip *adc,
+@@ -368,19 +371,39 @@ static int adc7_do_conversion(struct adc5_chip *adc,
  		goto unlock;
  	}
  
-+	/* Without EOC the data registers still hold the previous result. */
-+	if (!(status & ADC5_USR_STATUS1_EOC)) {
+-	/* No support for polling mode at present */
+-	wait_for_completion_timeout(&adc->complete, ADC7_CONV_TIMEOUT);
++	/*
++	 * Do not leave while the request is open: its late interrupt would be taken
++	 * for the answer to the next request, and the data registers would still hold
++	 * the previous result. So trust the status register, not the interrupt alone.
++	 */
++	end = jiffies + ADC7_CONV_TIMEOUT;
++	for (;;) {
++		bool last = time_after(jiffies, end);
+ 
+-	ret = adc5_read(adc, ADC5_USR_STATUS1, &status, 1);
+-	if (ret)
+-		goto unlock;
++		wait_for_completion_timeout(&adc->complete, ADC7_CONV_STEP);
++
++		ret = adc5_read(adc, ADC5_USR_STATUS1, &status, 1);
++		if (ret)
++			goto unlock;
++
++		if (!(status & ADC5_USR_STATUS1_REQ_STS) || last)
++			break;
++	}
+ 
+ 	if (status & ADC5_USR_STATUS1_CONV_FAULT) {
+-		dev_err(adc->dev, "Unexpected conversion fault\n");
++		dev_err_ratelimited(adc->dev, "ADC channel %s: conversion fault\n",
++				    prop->channel_name);
+ 		ret = -EIO;
+ 		goto unlock;
+ 	}
+ 
++	if ((status & ADC5_USR_STATUS1_REQ_STS_EOC_MASK) != ADC5_USR_STATUS1_EOC) {
 +		dev_err_ratelimited(adc->dev, "ADC channel %s not finished, status %#x\n",
 +				    prop->channel_name, status);
-+		ret = -EIO;
++		ret = -ETIMEDOUT;
 +		goto unlock;
 +	}
 +
