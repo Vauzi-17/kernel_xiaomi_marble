@@ -150,7 +150,9 @@ image, head = kernel.read_bytes(), bytearray(rom.read_bytes()[:4096])
 if head[:8] != b"ANDROID!" or image[56:60] != b"ARMd":
     raise SystemExit("wrong input file")
 struct.pack_into("<2I", head, 8, len(image), len(full))
-struct.pack_into("<1536s", head, 44, b"panic=5 qcom_dload_mode.download_mode=0")
+# The last two only mean something to 6.18: close the boot splash early and refuse storage writes.
+struct.pack_into("<1536s", head, 44, b"panic=5 qcom_dload_mode.download_mode=0 "
+                 b"msm_drm.marble_no_splash=1 marble_guard=ro")
 struct.pack_into("<I", head, 1580, 0)
 out.write_bytes(bytes(head) + tool["pad"](image, 4096) + tool["pad"](full, 4096))
 print(f"{out}: {len(files)} recovery files, {len(add)} replaced or added, ramdisk {len(full)}")
