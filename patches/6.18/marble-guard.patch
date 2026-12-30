@@ -137,7 +137,7 @@ new file mode 100644
 index 0000000..4917ea3
 --- /dev/null
 +++ b/block/marble-guard.c
-@@ -0,0 +1,260 @@
+@@ -0,0 +1,265 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Refuses writes to the phone's storage, for tests of a new kernel next to real user data.
@@ -204,9 +204,14 @@ index 0000000..4917ea3
 +		pr_warn("marble-guard: restarting to the bootloader after an oops\n");
 +	else
 +		pr_warn("marble-guard: %u seconds are over, restarting to the bootloader\n", limit);
-+	/* mtdoops keeps the log from a worker, so give it a moment. */
++	/*
++	 * mtdoops hands the log to a worker, and block2mtd leaves it in the page cache.
++	 * A restart does not write that out, so ask for it, without waiting for a stuck disk.
++	 */
 +	kmsg_dump(KMSG_DUMP_OOPS);
-+	msleep(3000);
++	msleep(1000);
++	emergency_sync();
++	msleep(5000);
 +	kernel_restart("bootloader");
 +}
 +static DECLARE_DELAYED_WORK(limit_work, marble_guard_limit_reached);
