@@ -34,10 +34,10 @@ index 1bbd19a..d55c433 100644
  		if (unlikely(bio_check_eod(bio)))
 diff --git a/block/marble-guard-rules.h b/block/marble-guard-rules.h
 new file mode 100644
-index 0000000..3a80af3
+index 0000000..f26617f
 --- /dev/null
 +++ b/block/marble-guard-rules.h
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,94 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/* What may be written while the guard is on. Plain C, so that it can be tested on a computer. */
 +#ifndef _MARBLE_GUARD_RULES_H
@@ -47,6 +47,7 @@ index 0000000..3a80af3
 +	MARBLE_GUARD_RO,	/* only the kernel log partition */
 +	MARBLE_GUARD_TRIAL,	/* the same and recovery_b, which holds nothing */
 +	MARBLE_GUARD_DATA,	/* the same and userdata */
++	MARBLE_GUARD_ANDROID,	/* userdata and metadata, for Android itself */
 +};
 +
 +/* Anything unknown is the strictest mode. */
@@ -54,12 +55,15 @@ index 0000000..3a80af3
 +{
 +	if (text && !strcmp(text, "trial"))
 +		return MARBLE_GUARD_TRIAL;
++	if (text && !strcmp(text, "android"))
++		return MARBLE_GUARD_ANDROID;
 +	return text && !strcmp(text, "data") ? MARBLE_GUARD_DATA : MARBLE_GUARD_RO;
 +}
 +
 +static inline const char *marble_guard_mode_name(enum marble_guard_mode mode)
 +{
-+	return mode == MARBLE_GUARD_DATA ? "data" : mode == MARBLE_GUARD_TRIAL ? "trial" : "ro";
++	return mode == MARBLE_GUARD_DATA ? "data" : mode == MARBLE_GUARD_TRIAL ? "trial" :
++	       mode == MARBLE_GUARD_ANDROID ? "android" : "ro";
 +}
 +
 +/* The name is the partition label, or NULL for a whole disk or a partition without a label. */
@@ -71,7 +75,18 @@ index 0000000..3a80af3
 +		return true;
 +	if (mode == MARBLE_GUARD_TRIAL)
 +		return !strcmp(name, "recovery_b");
-+	return mode == MARBLE_GUARD_DATA && !strcmp(name, "userdata");
++	if (mode == MARBLE_GUARD_ANDROID && !strcmp(name, "metadata"))
++		return true;
++	return (mode == MARBLE_GUARD_DATA || mode == MARBLE_GUARD_ANDROID) && !strcmp(name, "userdata");
++}
++
++/*
++ * A session of Android is thrown away afterwards, so the old contents have to stay. Only plain
++ * writes (REQ_OP_WRITE) are let through: a discard would destroy blocks that are free now.
++ */
++static inline bool marble_guard_op_ok(enum marble_guard_mode mode, unsigned int op)
++{
++	return mode != MARBLE_GUARD_ANDROID || op == 1;
 +}
 +
 +/* Commands that programs or the driver itself send directly. None of these changes any data. */
@@ -119,10 +134,10 @@ index 0000000..3a80af3
 +#endif
 diff --git a/block/marble-guard.c b/block/marble-guard.c
 new file mode 100644
-index 0000000..5aea6a4
+index 0000000..1fda22b
 --- /dev/null
 +++ b/block/marble-guard.c
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,234 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Refuses writes to the phone's storage, for tests of a new kernel next to real user data.
@@ -131,19 +146,24 @@ index 0000000..5aea6a4
 + * disk, writes to the RPMB (record of the PIN, key versions) and unknown direct commands. The mode
 + * comes from marble_guard= on the command line. Without it the strictest mode is used. "data" also
 + * starts as the strictest one, until root writes "open" to /proc/marble_guard, which works once;
-+ * "close" goes back for good. The other modes cannot be changed. f2fs is told that the disk is read-only while userdata is refused. State
-+ * and counts: /proc/marble_guard.
++ * "close" goes back for good. The other modes cannot be changed. f2fs is told that the disk is
++ * read-only while userdata is refused. State and counts: /proc/marble_guard.
++ *
++ * marble_guard_limit=SECONDS restarts to the bootloader that long after the start, also when
++ * nothing answers any more.
 + */
 +#include <linux/blkdev.h>
 +#include <linux/init.h>
 +#include <linux/marble_guard.h>
 +#include <linux/mutex.h>
 +#include <linux/proc_fs.h>
++#include <linux/reboot.h>
 +#include <linux/scatterlist.h>
 +#include <linux/seq_file.h>
 +#include <linux/spinlock.h>
 +#include <linux/string.h>
 +#include <linux/uaccess.h>
++#include <linux/workqueue.h>
 +#include <scsi/scsi_cmnd.h>
 +#include <scsi/scsi_device.h>
 +#include <scsi/scsi_proto.h>
@@ -164,6 +184,21 @@ index 0000000..5aea6a4
 +	return 1;
 +}
 +__setup("marble_guard=", marble_guard_setup);
++
++static unsigned int limit;
++
++static int __init marble_guard_limit_setup(char *text)
++{
++	return !kstrtouint(text, 10, &limit);
++}
++__setup("marble_guard_limit=", marble_guard_limit_setup);
++
++static void marble_guard_limit_reached(struct work_struct *work)
++{
++	pr_warn("marble-guard: %u seconds are over, restarting to the bootloader\n", limit);
++	kernel_restart("bootloader");
++}
++static DECLARE_DELAYED_WORK(limit_work, marble_guard_limit_reached);
 +
 +static struct {
 +	char name[40];
@@ -223,7 +258,8 @@ index 0000000..5aea6a4
 +		return true;
 +	if (bdev_is_partition(bdev) && bdev->bd_meta_info && bdev->bd_meta_info->volname[0])
 +		label = (const char *)bdev->bd_meta_info->volname;
-+	if (marble_guard_partition_ok(READ_ONCE(mode), label))
++	if (marble_guard_partition_ok(READ_ONCE(mode), label) &&
++	    marble_guard_op_ok(READ_ONCE(mode), bio_op(bio)))
 +		return true;
 +	snprintf(name, sizeof(name), "op %u to %s", bio_op(bio), label ?: disk);
 +	marble_guard_refuse(name);
@@ -280,6 +316,8 @@ index 0000000..5aea6a4
 +	seq_printf(m, "mode %s\n", marble_guard_mode_name(READ_ONCE(mode)));
 +	if (READ_ONCE(data_waits))
 +		seq_puts(m, "waiting data\n");
++	if (limit)
++		seq_printf(m, "limit %u\n", limit);
 +	spin_lock_irqsave(&refused_lock, flags);
 +	for (i = 0; i < ARRAY_SIZE(refused) && refused[i].count; i++)
 +		seq_printf(m, "refused %lu %s\n", refused[i].count, refused[i].name);
@@ -327,6 +365,10 @@ index 0000000..5aea6a4
 +{
 +	pr_info("marble-guard: mode %s%s\n", marble_guard_mode_name(mode), data_waits ? ", data waits" : "");
 +	proc_create("marble_guard", 0644, NULL, &marble_guard_ops);
++	if (limit) {
++		pr_info("marble-guard: restart after %u seconds\n", limit);
++		schedule_delayed_work(&limit_work, secs_to_jiffies(limit));
++	}
 +	return 0;
 +}
 +device_initcall(marble_guard_init);

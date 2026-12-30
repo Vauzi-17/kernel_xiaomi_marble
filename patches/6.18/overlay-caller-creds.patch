@@ -1,0 +1,89 @@
+diff --git a/fs/overlayfs/dir.c b/fs/overlayfs/dir.c
+index a5e9ddf..fdd5403 100644
+--- a/fs/overlayfs/dir.c
++++ b/fs/overlayfs/dir.c
+@@ -582,6 +582,7 @@ static const struct cred *ovl_setup_cred_for_create(struct dentry *dentry,
+ {
+ 	int err;
+ 	struct cred *override_cred;
++	const struct cred *creator_cred = ovl_creds(dentry->d_sb);
+ 
+ 	override_cred = prepare_creds();
+ 	if (!override_cred)
+@@ -603,7 +604,7 @@ static const struct cred *ovl_setup_cred_for_create(struct dentry *dentry,
+ 	 * leaking creds.
+ 	 */
+ 	old_cred = override_creds(override_cred);
+-	WARN_ON_ONCE(old_cred != ovl_creds(dentry->d_sb));
++	WARN_ON_ONCE(old_cred != creator_cred);
+ 
+ 	return override_cred;
+ }
+diff --git a/fs/overlayfs/overlayfs.h b/fs/overlayfs/overlayfs.h
+index d1eb1cb..e0517cc 100644
+--- a/fs/overlayfs/overlayfs.h
++++ b/fs/overlayfs/overlayfs.h
+@@ -447,7 +447,10 @@ void ovl_revert_creds(const struct cred *old_cred);
+ 
+ static inline const struct cred *ovl_creds(struct super_block *sb)
+ {
+-	return OVL_FS(sb)->creator_cred;
++	struct ovl_fs *ofs = OVL_FS(sb);
++
++	/* Android: without override_creds, every access is made as the calling task. */
++	return ofs->config.override_creds ? ofs->creator_cred : current_cred();
+ }
+ 
+ int ovl_can_decode_fh(struct super_block *sb);
+diff --git a/fs/overlayfs/ovl_entry.h b/fs/overlayfs/ovl_entry.h
+index 80cad4e..3ef6e24 100644
+--- a/fs/overlayfs/ovl_entry.h
++++ b/fs/overlayfs/ovl_entry.h
+@@ -18,6 +18,7 @@ struct ovl_config {
+ 	int xino;
+ 	bool metacopy;
+ 	bool userxattr;
++	bool override_creds;
+ 	int fsync_mode;
+ };
+ 
+diff --git a/fs/overlayfs/params.c b/fs/overlayfs/params.c
+index 7d8bc6d..66413e2 100644
+--- a/fs/overlayfs/params.c
++++ b/fs/overlayfs/params.c
+@@ -43,6 +43,12 @@ module_param_named(metacopy, ovl_metacopy_def, bool, 0644);
+ MODULE_PARM_DESC(metacopy,
+ 		 "Default to on or off for the metadata only copy up feature");
+ 
++/* From the Android 6.6 kernel: SELinux rules of a ROM do not let the mounter read every file. */
++static bool __read_mostly ovl_override_creds_def = true;
++module_param_named(override_creds, ovl_override_creds_def, bool, 0644);
++MODULE_PARM_DESC(override_creds,
++		 "Access the layers with the credentials of the mounter instead of the caller");
++
+ enum ovl_opt {
+ 	Opt_lowerdir,
+ 	Opt_lowerdir_add,
+@@ -823,6 +829,7 @@ int ovl_init_fs_context(struct fs_context *fc)
+ 	ofs->config.xino		= ovl_xino_def();
+ 	ofs->config.metacopy		= ovl_metacopy_def;
+ 	ofs->config.fsync_mode		= ovl_fsync_mode_def();
++	ofs->config.override_creds	= ovl_override_creds_def;
+ 
+ 	fc->s_fs_info		= ofs;
+ 	fc->fs_private		= ctx;
+diff --git a/fs/overlayfs/util.c b/fs/overlayfs/util.c
+index ccecdff..099b478 100644
+--- a/fs/overlayfs/util.c
++++ b/fs/overlayfs/util.c
+@@ -64,9 +64,7 @@ struct dentry *ovl_workdir(struct dentry *dentry)
+ 
+ const struct cred *ovl_override_creds(struct super_block *sb)
+ {
+-	struct ovl_fs *ofs = OVL_FS(sb);
+-
+-	return override_creds(ofs->creator_cred);
++	return override_creds(ovl_creds(sb));
+ }
+ 
+ void ovl_revert_creds(const struct cred *old_cred)

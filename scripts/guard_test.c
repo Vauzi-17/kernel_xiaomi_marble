@@ -14,8 +14,10 @@ int main(void)
 	static const unsigned char writes[] = {
 		0x04, 0x0a, 0x15, 0x24, 0x2a, 0x2e, 0x2f, 0x3b, 0x3f, 0x41, 0x42, 0x48, 0x4c, 0x55, 0x5f,
 		0x7f, 0x85, 0x89, 0x8a, 0x8b, 0x8e, 0x93, 0x94, 0x9a, 0x9c, 0xa1, 0xa4, 0xaa, 0xac, 0xae, 0xb5 };
-	enum marble_guard_mode ro = MARBLE_GUARD_RO, data = MARBLE_GUARD_DATA, trial = MARBLE_GUARD_TRIAL;
-	unsigned int i, f, o, allowed = 0, names = 0, open_ro = 0, open_data = 0, open_trial = 0;
+	enum marble_guard_mode ro = MARBLE_GUARD_RO, data = MARBLE_GUARD_DATA, trial = MARBLE_GUARD_TRIAL,
+		android = MARBLE_GUARD_ANDROID;
+	unsigned int i, f, o, allowed = 0, names = 0, open_ro = 0, open_data = 0, open_trial = 0,
+		open_android = 0;
 	char name[80];
 
 	for (i = 0; i < sizeof(writes); i++)
@@ -47,6 +49,16 @@ int main(void)
 	CHECK(!marble_guard_partition_ok(data, "userdata2") && !marble_guard_partition_ok(data, "oop"));
 	CHECK(marble_guard_partition_ok(ro, "oops") && marble_guard_partition_ok(data, "userdata"));
 	CHECK(!marble_guard_partition_ok(ro, "userdata") && !marble_guard_partition_ok(data, "metadata"));
+	CHECK(marble_guard_parse("android") == android && marble_guard_parse("Android") == ro);
+	CHECK(marble_guard_parse("android ") == ro && !strcmp(marble_guard_mode_name(android), "android"));
+	CHECK(!marble_guard_partition_ok(android, NULL) && !marble_guard_partition_ok(android, "metadata2"));
+	CHECK(!marble_guard_partition_ok(android, "frp") && !marble_guard_partition_ok(android, "persist"));
+	/* REQ_OP_WRITE is 1. Discard 3, secure erase 5, append 7, write zeroes 9 and the zone operations. */
+	for (i = allowed = 0; i < 256; i++) {
+		allowed += marble_guard_op_ok(android, i);
+		CHECK(marble_guard_op_ok(data, i) && marble_guard_op_ok(trial, i));
+	}
+	CHECK(allowed == 1 && marble_guard_op_ok(android, 1));
 	while (scanf("%79s", name) == 1) {
 		names++;
 		CHECK(marble_guard_partition_ok(ro, name) == !strcmp(name, "oops"));
@@ -54,11 +66,15 @@ int main(void)
 		      (!strcmp(name, "oops") || !strcmp(name, "userdata")));
 		CHECK(marble_guard_partition_ok(trial, name) ==
 		      (!strcmp(name, "oops") || !strcmp(name, "recovery_b")));
+		CHECK(marble_guard_partition_ok(android, name) ==
+		      (!strcmp(name, "oops") || !strcmp(name, "userdata") || !strcmp(name, "metadata")));
+		open_android += marble_guard_partition_ok(android, name);
 		open_trial += marble_guard_partition_ok(trial, name);
 		open_ro += marble_guard_partition_ok(ro, name);
 		open_data += marble_guard_partition_ok(data, name);
 	}
-	CHECK(!names || (open_ro == 1 && open_data == 2 && open_trial == 2));
-	printf("guard rules: %d wrong, %u partition names, %u, %u and %u writable\n", bad, names, open_ro, open_trial, open_data);
+	CHECK(!names || (open_ro == 1 && open_data == 2 && open_trial == 2 && open_android == 3));
+	printf("guard rules: %d wrong, %u partition names, %u, %u, %u and %u writable\n", bad, names, open_ro,
+	       open_trial, open_data, open_android);
 	return bad != 0;
 }

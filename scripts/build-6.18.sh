@@ -81,7 +81,7 @@ case "${1:?step}" in
     for p in devicetree/gpu-levels-ddr-boost; do
       (cd "$tree/devicetrees" && git apply --verbose "$root/patches/$p.patch")
     done
-    for p in ufs-keep-gdsc-on mtdoops-16mib smmu-flush-after-unmap marble-guard fscrypt-old-provisioning-key; do
+    for p in ufs-keep-gdsc-on mtdoops-16mib smmu-flush-after-unmap marble-guard fscrypt-old-provisioning-key overlay-caller-creds; do
       (cd "$tree/common" && git apply --verbose "$root/patches/6.18/$p.patch")
     done
     clang -Wall -Wextra -Werror -I"$tree/common/block" "$root/scripts/guard_test.c" -o "$RUNNER_TEMP/guard_test"
@@ -97,7 +97,8 @@ case "${1:?step}" in
     run config kmake olddefconfig
     python3 -I "$root/scripts/check_618.py" config "$reference" "$out/.config"
     # Every requested option has to survive olddefconfig.
-    if grep "^CONFIG_" "$root/configs/marble-6.18.config" | grep -vxFf "$out/.config"; then
+    if grep "^CONFIG_" "$root/configs/marble-6.18.config" |
+        sed -E 's/^(CONFIG_[A-Z0-9_]+)=n$/# \1 is not set/' | grep -vxFf "$out/.config"; then
       echo "the options above were not accepted"
       exit 1
     fi
