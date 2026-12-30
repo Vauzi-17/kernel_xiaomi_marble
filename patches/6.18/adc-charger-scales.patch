@@ -1,0 +1,18 @@
+diff --git a/drivers/iio/adc/qcom-vadc-common.c b/drivers/iio/adc/qcom-vadc-common.c
+index b03cf58..4fa7237 100644
+--- a/drivers/iio/adc/qcom-vadc-common.c
++++ b/drivers/iio/adc/qcom-vadc-common.c
+@@ -299,6 +299,13 @@ static const struct u32_fract adc5_prescale_ratios[] = {
+ 	{ .numerator = 10, .denominator = 81 },
+ 	{ .numerator =  1, .denominator = 10 },
+ 	{ .numerator =  1, .denominator = 16 },
++	/*
++	 * Charger currents, from the vendor driver of the 6.6 kernel. One unknown scale in the device
++	 * tree makes the whole ADC fail, and all board temperatures with it.
++	 */
++	{ .numerator =   32, .denominator =    100 },
++	{ .numerator = 1000, .denominator = 305185 },
++	{ .numerator = 1000, .denominator = 610370 },
+ };
+ 
+ static int qcom_vadc_scale_hw_calib_volt(

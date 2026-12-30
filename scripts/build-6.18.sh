@@ -81,7 +81,7 @@ case "${1:?step}" in
     for p in devicetree/gpu-levels-ddr-boost; do
       (cd "$tree/devicetrees" && git apply --verbose "$root/patches/$p.patch")
     done
-    for p in ufs-keep-gdsc-on mtdoops-16mib smmu-flush-after-unmap marble-guard fscrypt-old-provisioning-key overlay-caller-creds; do
+    for p in ufs-keep-gdsc-on mtdoops-16mib smmu-flush-after-unmap marble-guard fscrypt-old-provisioning-key overlay-caller-creds adc-charger-scales; do
       (cd "$tree/common" && git apply --verbose "$root/patches/6.18/$p.patch")
     done
     clang -Wall -Wextra -Werror -I"$tree/common/block" "$root/scripts/guard_test.c" -o "$RUNNER_TEMP/guard_test"
