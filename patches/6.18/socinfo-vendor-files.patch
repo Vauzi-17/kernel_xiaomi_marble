@@ -1,0 +1,147 @@
+diff --git a/drivers/soc/qcom/socinfo.c b/drivers/soc/qcom/socinfo.c
+index 39b8df5..834f2ec 100644
+--- a/drivers/soc/qcom/socinfo.c
++++ b/drivers/soc/qcom/socinfo.c
+@@ -188,6 +188,7 @@ struct soc_id {
+ };
+ 
+ static const struct soc_id soc_id[] = {
++	{ 591, "UKEE" }, /* SM7475, the name that the ROM knows from 6.6 */
+ 	{ qcom_board_id(MSM8260) },
+ 	{ qcom_board_id(MSM8660) },
+ 	{ qcom_board_id(APQ8060) },
+@@ -788,6 +789,7 @@ static void socinfo_debugfs_exit(struct qcom_socinfo *qcom_socinfo) {  }
+ /* SMEM v16 stores the GPU identity in a variable-offset part table. */
+ static const struct socinfo *marble_info;
+ static u32 socinfo_format;
++static size_t marble_size;
+ static struct {
+ 	u32 gpu_chip_id;
+ 	u32 vulkan_id;
+@@ -805,6 +807,7 @@ static void socinfo_parse_gpu(const struct socinfo *info, size_t size)
+ 		return;
+ 
+ 	marble_info = info;
++	marble_size = size;
+ 	socinfo_format = le32_to_cpu(info->fmt);
+ 	count = le32_to_cpu(info->nnum_partname_mapping);
+ 	offset = le32_to_cpu(info->npartnamemap_offset);
+@@ -964,6 +967,109 @@ int socinfo_get_subpart_info(enum subset_part_type part, u32 *part_info, u32 num
+ }
+ EXPORT_SYMBOL(socinfo_get_subpart_info);
+ 
++/*
++ * The files in /sys/devices/soc0 that the vendor side of the ROM reads, with the same text as on 6.6.
++ * Without subset_parts the display composer decides that this chip has no display.
++ */
++static ssize_t hw_platform_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	static const char * const names[] = {
++		[0] = "Unknown", [1] = "Surf", [2] = "FFA", [3] = "Fluid", [4] = "SVLTE_FFA",
++		[5] = "SLVTE_SURF", [7] = "MDM_MTP_NO_DISPLAY", [8] = "MTP", [9] = "Liquid",
++		[10] = "Dragon", [11] = "QRD", [13] = "HRD", [14] = "DTV", [21] = "RCM", [23] = "STP",
++		[24] = "SBC", [25] = "ADP", [31] = "HDK", [32] = "IOT", [33] = "ATP", [34] = "IDP",
++		[36] = "WDP", [40] = "CRD", [47] = "EVK",
++	};
++	u32 type = le32_to_cpu(marble_info->hw_plat);
++
++	return sysfs_emit(buf, "%s\n", type < ARRAY_SIZE(names) && names[type] ? names[type] : "Unknown");
++}
++static DEVICE_ATTR_RO(hw_platform);
++
++static ssize_t platform_version_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "%u\n", le32_to_cpu(marble_info->plat_ver));
++}
++static DEVICE_ATTR_RO(platform_version);
++
++static ssize_t platform_subtype_id_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "%u\n", le32_to_cpu(marble_info->hw_plat_subtype));
++}
++static DEVICE_ATTR_RO(platform_subtype_id);
++
++static ssize_t platform_subtype_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	static const char * const names[] = { "Unknown", "charm", "strange", "strange_2a" };
++	static const char * const qrd[] = { "QRD", "SKUAA", "SKUF", "SKUAB", NULL, "SKUG" };
++	u32 sub = le32_to_cpu(marble_info->hw_plat_subtype);
++
++	if (le32_to_cpu(marble_info->hw_plat) == 11)
++		return sysfs_emit(buf, "%s\n", sub < ARRAY_SIZE(qrd) && qrd[sub] ? qrd[sub] : "INVALID");
++	return sysfs_emit(buf, "%s\n", sub < ARRAY_SIZE(names) ? names[sub] : "Invalid");
++}
++static DEVICE_ATTR_RO(platform_subtype);
++
++static ssize_t chip_family_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "0x%x\n", le32_to_cpu(marble_info->chip_family));
++}
++static DEVICE_ATTR_RO(chip_family);
++
++static ssize_t modem_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	u32 part = 0;
++	int ret = socinfo_get_subpart_info(PART_MODEM, &part, 1);
++
++	return ret ? ret : sysfs_emit(buf, "0x%x\n", part);
++}
++static DEVICE_ATTR_RO(modem);
++
++/* One bit for every part of the chip that is switched off. */
++static ssize_t subset_parts_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	u32 count = le32_to_cpu(marble_info->num_subset_parts);
++	u32 offset = le32_to_cpu(marble_info->nsubset_parts_array_offset);
++	u32 i, parts = 0;
++
++	if (!count || count > 32 || !offset || offset > marble_size ||
++	    count > (marble_size - offset) / sizeof(u32))
++		return -EINVAL;
++
++	for (i = 0; i < count; i++)
++		if (get_unaligned_le32((const u8 *)marble_info + offset + i * sizeof(u32)) & 1)
++			parts |= BIT(i);
++	return sysfs_emit(buf, "%x\n", parts);
++}
++static DEVICE_ATTR_RO(subset_parts);
++
++static ssize_t sku_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	static const char * const codes[] = {
++		[SOCINFO_FC_AA] = "AA", [SOCINFO_FC_AB] = "AB", [SOCINFO_FC_AC] = "AC",
++		[SOCINFO_FC_AD] = "AD", [SOCINFO_FC_AE] = "AE", [SOCINFO_FC_AF] = "AF",
++	};
++	const char *name = socinfo_machine(dev, le32_to_cpu(marble_info->id));
++	u32 fc = socinfo_get_feature_code_id();
++
++	return sysfs_emit(buf, "%s-%u-%s\n", name ? name : "Unknown", socinfo_get_pcode_id(),
++			  fc < ARRAY_SIZE(codes) && codes[fc] ? codes[fc] : "Unknown");
++}
++static DEVICE_ATTR_RO(sku);
++
++static struct attribute *marble_soc_attrs[] = {
++	&dev_attr_hw_platform.attr,
++	&dev_attr_platform_version.attr,
++	&dev_attr_platform_subtype_id.attr,
++	&dev_attr_platform_subtype.attr,
++	&dev_attr_chip_family.attr,
++	&dev_attr_modem.attr,
++	&dev_attr_subset_parts.attr,
++	&dev_attr_sku.attr,
++	NULL
++};
++static const struct attribute_group marble_soc_group = { .attrs = marble_soc_attrs };
++
+ static int qcom_socinfo_probe(struct platform_device *pdev)
+ {
+ 	struct qcom_socinfo *qs;
+@@ -1001,6 +1107,8 @@ static int qcom_socinfo_probe(struct platform_device *pdev)
+ 			return -ENOMEM;
+ 	}
+ 
++	if (marble_info)
++		qs->attr.custom_attr_group = &marble_soc_group;
+ 	qs->soc_dev = soc_device_register(&qs->attr);
+ 	if (IS_ERR(qs->soc_dev))
+ 		return PTR_ERR(qs->soc_dev);
