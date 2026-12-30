@@ -9,6 +9,9 @@
 A block of a file that was deleted but still open at the last checkpoint may be written over: every
 mount frees those. Its owner is looked up in MAP; one that cannot be told counts as a violation.
 
+  f2fs_map.py diff  MAP NEWMAP                   without a trace: what one mount has cleaned up. Every
+                                                 file but the deleted ones must keep its block count.
+
 MAP is a decrypted copy from block 0, at least up to the main area. TRACE is the text of the kernel's
 block_rq_issue (or block_bio_queue) events for the disk DEV ("8,0"); START is the first sector of the partition on it.
 """
@@ -96,7 +99,10 @@ class Map:
             segment, = struct.unpack_from("<I", journal, 2 + 78 * k)
             self.entry(segment, journal[6 + 78 * k:80 + 78 * k])
         self.journal = n
-        if sum(self.count) != self.valid_blocks:
+        # The checkpoint also counts blocks that a file has reserved but never written; they have no
+        # place yet. Nodes are never reserved, so those are compared exactly, in read_owners().
+        self.reserved = self.valid_blocks - sum(self.count)
+        if self.reserved < 0:
             raise SystemExit(f"SIT has {sum(self.count)} used blocks, the checkpoint {self.valid_blocks}")
 
     def entry(self, segment, raw):
@@ -152,6 +158,12 @@ class Map:
         if self.flags & 0x21:
             self.current.update({segment: self.data_summary(3 + k)[:3584] for k, segment in enumerate(nodes)})
         self.nodes = set(nodes)
+        found = sum(n for segment, n in enumerate(self.count) if n and (segment in self.nodes or (
+            segment not in self.current and self.data[(self.ssa + segment) * BLOCK + 4091] == 1)))
+        wanted, = struct.unpack_from("<I", self.ck, 144)
+        if found != wanted:
+            raise SystemExit(f"SIT has {found} node blocks, the checkpoint {wanted}")
+        self.node_blocks = found
 
     def owner(self, block):
         """(inode, is a node block) of a used block, or None."""
@@ -175,9 +187,14 @@ class Map:
         segment, i = divmod(block - self.main, SEGMENT)
         return self.valid[segment][i >> 3] >> (7 - (i & 7)) & 1
 
-    def all_used(self):
-        return {self.main + s * SEGMENT + i for s, bits in enumerate(self.valid) if self.count[s]
-                for i in range(SEGMENT) if bits[i >> 3] >> (7 - (i & 7)) & 1}
+    def all_used(self, other=None):
+        """All used blocks, or only those that are not used in the other map."""
+        for s, bits in enumerate(self.valid):
+            if self.count[s] and not (other and other.valid[s] == bits):
+                for i in range(SEGMENT):
+                    mask = 128 >> (i & 7)
+                    if bits[i >> 3] & mask and not (other and other.valid[s][i >> 3] & mask):
+                        yield self.main + s * SEGMENT + i
 
 
 def writes(path, dev, start):
@@ -228,6 +245,41 @@ def check(old, trace, dev, start):
     return written, bad
 
 
+def difference(old, new):
+    """Compare two maps when only the deleted files that were still open may be gone."""
+    change, moved, hidden, bad = {}, [0, 0], [0, 0], []
+    for side, map_, other in ((0, old, new), (1, new, old)):
+        for block in map_.all_used(other):
+            moved[side] += 1
+            who = map_.owner(block)
+            if who is None:  # a node in a current segment; its owner stands only in the block itself
+                hidden[side] += 1
+            elif who[1] is False or who[0] in old.orphans:
+                change[who] = change.get(who, 0) + (1 if side else -1)
+    inodes = [struct.unpack_from("<I", m.ck, 148)[0] for m in (old, new)]
+    fewer = old.node_blocks - new.node_blocks
+    data = {ino: n for (ino, node), n in change.items() if n and ino not in old.orphans}
+    gone = [-sum(n for (ino, node), n in change.items() if ino in old.orphans and node is kind)
+            for kind in (False, True)]
+    print(f"{new.version - old.version} checkpoints later: {moved[0]} blocks released, {moved[1]} newly used")
+    print(f"deleted files that were open: {len(old.orphans)} before, {len(new.orphans)} now; "
+          f"{gone[0]} of their data and {gone[1]} of their node blocks are gone")
+    print(f"{inodes[0] - inodes[1]} inodes and {fewer} nodes fewer, "
+          f"{hidden[0]} released and {hidden[1]} new nodes in current segments")
+    if data:
+        bad.append(f"{len(data)} other files have more or fewer data blocks: {dict(list(data.items())[:5])}")
+    if inodes[0] - inodes[1] != len(old.orphans):
+        bad.append("the number of files that are gone is not the number of deleted files")
+    if not gone[1] <= fewer <= gone[1] + hidden[0]:
+        bad.append("other files have more or fewer nodes")
+    if new.orphans or new.version <= old.version:
+        bad.append("this is not a cleaned up file system")
+    for line in bad:
+        print("BAD", line)
+    print("FAILED" if bad else "only the deleted files are gone")
+    return bool(bad)
+
+
 def main():
     command, path, *rest = sys.argv[1:]
     old = Map(path)
@@ -235,16 +287,19 @@ def main():
         print(f"map {old.main} blocks = {old.main * BLOCK} bytes, partition {old.blocks} blocks")
         print(f"checkpoint {old.version:x}, flags {old.flags:#x}, SIT journal {old.journal}")
         print(f"deleted files that were open: {len(old.orphans)}")
-        print(f"used {old.valid_blocks} blocks, free segments {old.count.count(0)} of {old.segments}")
+        print(f"used {old.valid_blocks - old.reserved} blocks, {old.node_blocks} of them nodes, "
+              f"{old.reserved} more only reserved, free segments {old.count.count(0)} of {old.segments}")
         return
     if command == "used":
         print(" ".join(str(old.count[int(s)]) for s in rest) if rest else " ".join(map(str, old.count)))
         return
-    new = Map(rest.pop(0)) if command in ("after", "list") else None
+    new = Map(rest.pop(0)) if command in ("after", "list", "diff") else None
+    if command == "diff":
+        raise SystemExit(difference(old, new))
     if command == "list":
         written = {b for _, first, count in writes(rest[0], rest[1], int(rest[2])) for b in range(first, first + count)}
         start = last = None
-        for b in sorted(written & new.all_used()) + [None]:
+        for b in sorted(b for b in written if new.used(b)) + [None]:
             if start is not None and b != last + 1:
                 print(start, last + 1 - start)
                 start = None
@@ -255,9 +310,9 @@ def main():
     if new:
         if new.version <= old.version:
             bad.append("the new map is not newer")
-        before, after = old.all_used(), new.all_used()
-        missing = after - before - written
-        print(f"{len(after - before)} blocks newly used, {len(before - after)} released")
+        gained, lost = set(new.all_used(old)), sum(1 for _ in old.all_used(new))
+        missing = gained - written
+        print(f"{len(gained)} blocks newly used, {lost} released")
         if missing:
             bad.append(f"{len(missing)} newly used blocks were never written, first {min(missing)}")
     for line in bad[:20]:

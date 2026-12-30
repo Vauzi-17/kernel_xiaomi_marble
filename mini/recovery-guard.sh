@@ -11,11 +11,18 @@ bad=0
 # The rescue image writes the saved map of userdata back. It has no recovery program and no keys.
 [ -e /rescue ] && names=${names#userdata }
 mounted='.*'
+parts="data|metadata|persist|cache"
 if [ -e /data-test.sha ]; then
   # This image opens the real /data to read it. Only with a kernel that refuses every write.
   names=${names#userdata metadata }
   mounted='rw,.*'
-  [ "$(head -n 1 /proc/marble_guard)" = "mode ro" ] || { say "the kernel does not refuse writes"; bad=1; }
+  # Later the write test may open userdata by hand. Then /data may be writable, but nothing else.
+  mode=$(head -n 1 /proc/marble_guard)
+  if [ "$1" = again ] && [ "$mode" = "mode data" ]; then
+    parts="metadata|persist|cache"
+  else
+    [ "$mode" = "mode ro" ] || { say "the kernel does not refuse writes"; bad=1; }
+  fi
 fi
 if [ "$1" != again ]; then
   # Without an fstab, init does not wait for the storage. The phone has all of these, and one that
@@ -36,10 +43,10 @@ for p in $names; do
   for d in $links; do rm -f $d/$p; done
   [ -e "$node" ] && [ "$node" != /dev/block/by-name/$p ] && { say "$p still at $node"; bad=1; }
 done
-grep -E " /(data|metadata|persist|cache) (f2fs|ext4) $mounted" /proc/mounts && { say "a data partition is mounted"; bad=1; }
+grep -E " /($parts) (f2fs|ext4) $mounted" /proc/mounts && { say "a data partition is mounted"; bad=1; }
 [ $bad = 0 ] && { [ "$1" = again ] || say "locked: $names"; exit 0; }
 say "not safe, going to fastboot"
 # The reason would be lost, so keep the kernel log in record 5 of the phone's own log partition.
-[ -b "$(readlink -f $log)" ] && dmesg | head -c 2097152 | dd of=$log bs=1048576 seek=10 conv=notrunc 2> /dev/null
+[ -b "$(readlink -f $log)" ] && dmesg | tail -c 2097152 | dd of=$log bs=1048576 seek=10 conv=notrunc 2> /dev/null
 sync
 reboot bootloader
