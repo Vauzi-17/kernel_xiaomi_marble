@@ -1,0 +1,61 @@
+--- a/drivers/power/reset/qcom-reboot-reason.c
++++ b/drivers/power/reset/qcom-reboot-reason.c
+@@ -48,6 +48,26 @@
+ 
+ static struct qcom_reboot_reason *ffu_reboot = NULL;
+ 
++/*
++ * For test kernels: every restart ends in fastboot, also one after a crash or by the watchdog.
++ * Without this the phone starts the installed kernel with this one's vendor_boot, stops at the
++ * logo, and only the buttons get it out of there.
++ */
++static bool always_fastboot;
++module_param(always_fastboot, bool, 0444);
++MODULE_PARM_DESC(always_fastboot, "Make every restart end in fastboot");
++
++static int qcom_reboot_reason_fastboot(struct qcom_reboot_reason *reboot)
++{
++	unsigned char reason = 0x02; /* "bootloader" in the table above */
++	int ret;
++
++	if (IS_ERR_OR_NULL(reboot->nvmem_cell))
++		return -ENODEV;
++	ret = nvmem_cell_write(reboot->nvmem_cell, &reason, sizeof(reason));
++	return ret < 0 ? ret : 0;
++}
++
+ int ufs_ffu_reboot_reason_reboot(void *ptr);
+ 
+ int ufs_ffu_reboot_reason_reboot(void *ptr)
+@@ -93,6 +113,9 @@
+ 		struct qcom_reboot_reason, reboot_nb);
+ 	struct poweroff_reason *reason;
+ 
++	if (always_fastboot && !qcom_reboot_reason_fastboot(reboot))
++		return NOTIFY_OK;
++
+ 	if (!cmd) {
+ 		if (reboot->nvmem_cell)
+ 			nvmem_cell_write(reboot->nvmem_cell,
+@@ -125,6 +148,9 @@
+ {
+ 	struct qcom_reboot_reason *reboot = container_of(this,
+ 		struct qcom_reboot_reason, panic_nb);
++
++	if (always_fastboot && !qcom_reboot_reason_fastboot(reboot))
++		return NOTIFY_DONE;
+ 	nvmem_cell_write(reboot->nvmem_cell,
+ 			&reasons[RESTART_REASON_PANIC].pon_reason,
+ 			sizeof(reasons[RESTART_REASON_PANIC].pon_reason));
+@@ -161,6 +187,11 @@
+ 
+ 	ffu_reboot = reboot;
+ 
++	/* Now already, because a watchdog restart asks nobody. */
++	if (always_fastboot)
++		dev_info(reboot->dev, "every restart goes to fastboot: %d\n",
++			 qcom_reboot_reason_fastboot(reboot));
++
+ 	return 0;
+ }
+ 

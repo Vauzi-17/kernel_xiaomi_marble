@@ -15,7 +15,8 @@ Usage: recovery_test.py [--log|--ram-log] [--guard=trial|--guard=data|--rescue] 
              found the kernel's write guard and exactly these files.
   --guard    write guard of the 6.18 kernel: "ro" (default), "trial" to open recovery_b, or, only with a
              KEY_LIST, "data": userdata stays closed until "open" is written to /proc/marble_guard.
-  --log      the 6.18 kernel saves its log to the oops partition every three seconds.
+  --log      the 6.18 kernel saves its log to the oops partition every three seconds, and
+             every restart, a crash included, ends in fastboot.
   --ram-log  the same, and every kernel message also goes to the RAM log (ramoops) at once.
   --rescue   for the installed 6.6 kernel: neither the recovery program nor any key service, but
              the device nodes of userdata and metadata and map-restore from the directory EXTRA_KO_DIR.
@@ -29,7 +30,7 @@ import sys
 
 root = Path(__file__).resolve().parents[1]
 options = [x for x in sys.argv if x.startswith("--") and x not in ("--log", "--ram-log")]
-log = b" marble_guard_log=3 nmi_watchdog=nopanic" if "--log" in sys.argv or "--ram-log" in sys.argv else b""
+log = b" marble_guard_log=3 nmi_watchdog=nopanic qcom_reboot_reason.always_fastboot=1" if "--log" in sys.argv or "--ram-log" in sys.argv else b""
 log += b" ignore_loglevel" if "--ram-log" in sys.argv else b""
 sys.argv = [x for x in sys.argv if not x.startswith("--")]
 if not set(options) <= {"--guard=trial", "--guard=data", "--guard=ro", "--rescue"} or len(options) > 1:
