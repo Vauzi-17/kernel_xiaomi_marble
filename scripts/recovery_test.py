@@ -59,6 +59,10 @@ if data:
                "fileencryption=aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized+wrappedkey_v0,"
                "keydirectory=/metadata/vold/metadata_encryption,"
                "metadata_encryption=aes-256-xts:wrappedkey_v0\n")
+    # The recovery takes /metadata and /data for the decryption from this file.
+    decryption = NO_DATA
+    # A copy in memory, made by mini/recovery-guard.sh.
+    NO_DATA += "/misc.img /misc emmc defaults defaults\n"
     fstab = fstab.replace("/dev/block/by-name/nodata /data ext4 ro defaults\n", NO_DATA)
     for part in ("aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized+wrappedkey_v0", "=aes-256-xts:wrappedkey_v0"):
         if part not in text("system/etc/recovery.fstab"):
@@ -86,6 +90,14 @@ service test-report /system/bin/sh /report.sh
 on boot
     start test-log
     start test-report
+"""
+if data:
+    rc += """
+service data-notes /system/bin/sh /data-notes.sh
+    user root
+    disabled
+    oneshot
+    seclabel u:r:recovery:s0
 """
 # On 6.18 the USB port must not be switched off and on again, and FunctionFS needs linear buffers
 # (both from the port's own recovery).
@@ -178,6 +190,8 @@ if data:
         del add[name]
     add |= {script: (files[script][0], (root / "mini/data-gate.sh").read_bytes()),
             "system/bin/prepdecrypt.real.sh": files[script],
+            "system/etc/fstab.default": (0o100644, decryption.encode()),
+            "data-notes.sh": (0o100755, (root / "mini/data-notes.sh").read_bytes()),
             "data-test.sha": (0o100644, data.encode()),
             "data-test.rpmb": (0o100644, hashlib.sha256(locked).hexdigest().encode() + b"\n")}
 full = old + tool["lz4_pack"](tool["cpio_write"](add))

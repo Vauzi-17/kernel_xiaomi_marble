@@ -33,6 +33,8 @@ for p in ro.build.version.release ro.build.version.security_patch ro.vendor.buil
   [ "$(getprop $p)" = "$want" ] || resetprop $p "$want"
   [ "$(getprop $p)" = "$want" ] || stop "$p is $(getprop $p)"
 done
+logcat -G 8M
+setprop ctl.start data-notes
 say "write $(/rpmb-counter 2>&1)"
 say "open: key complete, Android $(getprop ro.build.version.release) $(getprop ro.build.version.security_patch)"
 exec /system/bin/sh /system/bin/prepdecrypt.real.sh

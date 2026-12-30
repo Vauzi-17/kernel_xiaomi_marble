@@ -23,6 +23,11 @@ if [ "$1" != again ]; then
   say "partitions complete after $i waits"
   [ -z "$(missing)" ] || { say "not found: $(missing | tr '\n' ' ')"; bad=1; }
 fi
+if [ -e /data-test.sha ] && [ "$1" != again ]; then
+  # The recovery asks the boot service before it mounts /data, and that needs a /misc. It gets a copy.
+  dd if=/dev/block/by-name/misc of=/misc.img bs=1048576 2> /dev/null
+  [ "$(stat -c %s /misc.img)" = 4194304 ] || say "no copy of misc"
+fi
 for p in $names; do
   node=$(readlink -f /dev/block/by-name/$p)
   case "$node" in /dev/block/sd[a-z]*[0-9]) rm -f "$node" ;; esac
