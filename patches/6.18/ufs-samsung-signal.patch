@@ -7,8 +7,8 @@
 +	/*
 +	 * No UFS_DEVICE_QUIRK_PA_TX_DEEMPHASIS_TUNING for every Samsung part: it clears the TX
 +	 * de-emphasis below HS-G5. The 6.6 driver of this SoC does that for seven listed models only,
-+	 * and the KLUEG8UHGC-B0E1 of marble is not one of them. With it, this part answers with NACs
-+	 * after auto-hibern8 as soon as DDR runs below its top speed.
++	 * and the KLUEG8UHGC-B0E1 of marble is not one of them. This only matches 6.6: the NAC errors
++	 * after auto-hibern8 did not get fewer.
 +	 */
  	{ .wmanufacturerid = UFS_VENDOR_SAMSUNG,
  	  .model = UFS_ANY_MODEL,

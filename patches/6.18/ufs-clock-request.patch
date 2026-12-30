@@ -1,0 +1,41 @@
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+index 9fb54d0..ee7a7a5 100644
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -728,6 +728,17 @@ static int ufs_qcom_link_startup_notify(struct ufs_hba *hba,
+ 		 */
+ 		err = ufshcd_disable_host_tx_lcc(hba);
+ 
++		break;
++	case POST_CHANGE:
++		/*
++		 * The GCC driver of this SoC lets the hardware stop the UFS clocks. The controller has
++		 * to ask for them then, or they can stop while it still needs them. The 6.6 driver sets
++		 * the same bits at the same point.
++		 */
++		if (ufshcd_is_auto_hibern8_supported(hba)) {
++			ufshcd_rmwl(hba, UFS_HW_CLK_CTRL_EN, UFS_HW_CLK_CTRL_EN, UFS_AH8_CFG);
++			dev_info(hba->dev, "AH8_CFG 0x%x\n", ufshcd_readl(hba, UFS_AH8_CFG));
++		}
+ 		break;
+ 	default:
+ 		break;
+diff --git a/drivers/ufs/host/ufs-qcom.h b/drivers/ufs/host/ufs-qcom.h
+index 74d22a0..f19c0e9 100644
+--- a/drivers/ufs/host/ufs-qcom.h
++++ b/drivers/ufs/host/ufs-qcom.h
+@@ -200,6 +200,14 @@ enum {
+ 				 DFC_HW_CGC_EN | TRLUT_HW_CGC_EN |\
+ 				 TMRLUT_HW_CGC_EN | OCSC_HW_CGC_EN)
+ 
++/* bit definitions for UFS_AH8_CFG register, as in the 6.6 driver */
++#define CC_UFS_SYS_CLK_REQ_EN		BIT(2)
++#define CC_UFS_ICE_CORE_CLK_REQ_EN	BIT(3)
++#define CC_UFS_UNIPRO_CORE_CLK_REQ_EN	BIT(4)
++#define CC_UFS_AUXCLK_REQ_EN		BIT(5)
++#define UFS_HW_CLK_CTRL_EN	(CC_UFS_SYS_CLK_REQ_EN | CC_UFS_ICE_CORE_CLK_REQ_EN |\
++				 CC_UFS_UNIPRO_CORE_CLK_REQ_EN | CC_UFS_AUXCLK_REQ_EN)
++
+ /* QUniPro Vendor specific attributes */
+ #define PA_TX_HSG1_SYNC_LENGTH	0x1552
+ #define PA_VS_CONFIG_REG1	0x9000
