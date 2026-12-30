@@ -5,11 +5,13 @@ It is mounted as /vendor_dlkm (modules) and its overlay/vendor directory is stac
 ROM's /vendor, so neither of the ROM's own partitions changes.
 
 Usage: k66_vendor.py ARTIFACTS ROM_ETC DSP_BLOBS OUT --data ram|real|session [--kernel 6.6|6.18]
+       [--boot-hal FILE]
   ROM_ETC    copy of the ROM's /vendor/etc files that are edited here
   DSP_BLOBS  FastRPC libraries and daemons for 6.6 (proprietary, not in this repository)
   --data     ram: a new /data in memory. real: the phone's own. session: the phone's own, but f2fs
              drops everything that was written when /data is unmounted or the phone restarts, the
              calibration partitions are read-only and the modem stays off.
+  --boot-hal the ROM's android.hardware.boot-service.qti, needed for a session (proprietary)
   --kernel   6.18 keeps its modules in recovery_b, so the installed 6.6 system in boot_b stays whole.
 Writes OUT/tree, OUT/fs_config, OUT/file_contexts and OUT/fstab.first_stage.
 """
@@ -27,7 +29,10 @@ for name in ("artifacts", "rom_etc", "dsp", "out"):
 p.add_argument("--data", choices=("ram", "real", "session"), required=True)
 p.add_argument("--kernel", choices=("6.6", "6.18"), default="6.6")
 p.add_argument("--adb-key", type=Path, help="public key to trust, only for /data in RAM")
+p.add_argument("--boot-hal", type=Path, help="the ROM's boot control service, for a session")
 args = p.parse_args()
+if (args.data == "session") != bool(args.boot_hal):
+    raise SystemExit("--boot-hal belongs to --data session")
 sys.argv = ["vboot_tool.py"]
 vboot = runpy.run_path(str(root / "scripts/vboot_tool.py"), run_name="library")
 
@@ -156,6 +161,16 @@ if args.data == "session":
     # The peripheral manager starts the modem, which then saves its settings through rmt_storage.
     unused += ["per_mgr", "per_proxy"]
     add(vendor + "etc/init/vendor.qti.rmt_storage.rc", b"# not used: the modem stays off\n", config)
+    # At the end of the boot vold has this slot marked as successful, which is a write to the
+    # partition table. The write guard refuses it, and Android then restarts the phone with
+    # "Checkpoint commit failed". So markBootSuccessful() only answers yes in a session.
+    # mov x19, x8; bl mark_boot_successful -> mov w0, wzr; cbz w0
+    old = bytes.fromhex("f30308aab8f4ff97c0000034a1fffff0")
+    hal = args.boot_hal.read_bytes()
+    if hal.count(old) != 1:
+        raise SystemExit("boot control service: unknown version")
+    add(vendor + "bin/hw/android.hardware.boot-service.qti",
+        hal.replace(old, old[:4] + bytes.fromhex("e0031f2a") + old[8:]), "hal_bootctl_default_exec", 0o755, "shell")
 for name in unused:
     block = re.search(rf"^(?:#pd-mapper\n)?service vendor\.{name} .*\n(?:[ \t]+.*\n)+", target, re.M)
     target = once(target, block[0], "")
@@ -223,7 +238,7 @@ for path in {str(Path(f).parents[i].as_posix()) for f in meta for i in range(len
     kind = (config if path.startswith(vendor + "etc") else
             "system_file" if path.startswith("overlay/product") else "vendor_file")
     meta[path] = ("root", "shell" if path.startswith("overlay/vendor") else "root",
-                  0o751 if path == vendor + "bin" else 0o755, kind)
+                  0o751 if path in (vendor + "bin", vendor + "bin/hw") else 0o755, kind)
 ids = {"root": 0, "shell": 2000}
 (args.out / "fs_config").write_bytes((" 0 0 755\n" + "".join(  # first line: the root
     f"{k} {ids[o]} {ids[g]} {m:o}\n" for k, (o, g, m, _) in sorted(meta.items()))).encode())
