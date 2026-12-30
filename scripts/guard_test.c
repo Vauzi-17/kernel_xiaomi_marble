@@ -1,0 +1,54 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Checks the rules of marble-guard on the computer that builds the kernel. Reads partition names. */
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include "marble-guard-rules.h"
+
+static int bad;
+#define CHECK(x) do { if (!(x)) { printf("wrong: line %d: %s\n", __LINE__, #x); bad++; } } while (0)
+
+int main(void)
+{
+	/* Every SCSI command that changes data, settings or the firmware. */
+	static const unsigned char writes[] = {
+		0x04, 0x0a, 0x15, 0x24, 0x2a, 0x2e, 0x2f, 0x3b, 0x3f, 0x41, 0x42, 0x48, 0x4c, 0x55, 0x5f,
+		0x7f, 0x85, 0x89, 0x8a, 0x8b, 0x8e, 0x93, 0x94, 0x9a, 0x9c, 0xa1, 0xa4, 0xaa, 0xac, 0xae, 0xb5 };
+	enum marble_guard_mode ro = MARBLE_GUARD_RO, data = MARBLE_GUARD_DATA;
+	unsigned int i, f, o, allowed = 0, names = 0, open_ro = 0, open_data = 0;
+	char name[80];
+
+	for (i = 0; i < sizeof(writes); i++)
+		CHECK(!marble_guard_scsi_ok(writes[i]));
+	for (i = 0; i < 256; i++)
+		allowed += marble_guard_scsi_ok(i);
+	CHECK(allowed == 19);
+	for (i = allowed = 0; i < 65536; i++)
+		allowed += marble_guard_rpmb_ok(i);
+	CHECK(allowed == 3 && !marble_guard_rpmb_ok(1) && !marble_guard_rpmb_ok(3));
+	for (i = allowed = 0; i < 256; i++)
+		for (f = 0; f < 256; f++)
+			for (o = 0; o < 256; o++)
+				allowed += marble_guard_query_ok(i, f, o);
+	CHECK(allowed == 3 && !marble_guard_query_ok(0x16, 0x81, 0x3));
+
+	CHECK(marble_guard_parse(NULL) == ro && marble_guard_parse("") == ro);
+	CHECK(marble_guard_parse("ro") == ro && marble_guard_parse("off") == ro);
+	CHECK(marble_guard_parse("DATA") == ro && marble_guard_parse("data ") == ro);
+	CHECK(marble_guard_parse("data") == data);
+	CHECK(!marble_guard_partition_ok(ro, NULL) && !marble_guard_partition_ok(data, NULL));
+	CHECK(!marble_guard_partition_ok(data, "userdata2") && !marble_guard_partition_ok(data, "oop"));
+	CHECK(marble_guard_partition_ok(ro, "oops") && marble_guard_partition_ok(data, "userdata"));
+	CHECK(!marble_guard_partition_ok(ro, "userdata") && !marble_guard_partition_ok(data, "metadata"));
+	while (scanf("%79s", name) == 1) {
+		names++;
+		CHECK(marble_guard_partition_ok(ro, name) == !strcmp(name, "oops"));
+		CHECK(marble_guard_partition_ok(data, name) ==
+		      (!strcmp(name, "oops") || !strcmp(name, "userdata")));
+		open_ro += marble_guard_partition_ok(ro, name);
+		open_data += marble_guard_partition_ok(data, name);
+	}
+	CHECK(!names || (open_ro == 1 && open_data == 2));
+	printf("guard rules: %d wrong, %u partition names, %u and %u writable\n", bad, names, open_ro, open_data);
+	return bad != 0;
+}

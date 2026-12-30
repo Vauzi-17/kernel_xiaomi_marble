@@ -1,0 +1,330 @@
+diff --git a/block/Makefile b/block/Makefile
+index c65f4da..b106e2c 100644
+--- a/block/Makefile
++++ b/block/Makefile
+@@ -9,7 +9,7 @@ obj-y		:= bdev.o fops.o bio.o elevator.o blk-core.o blk-sysfs.o \
+ 			blk-mq-tag.o blk-mq-dma.o blk-stat.o \
+ 			blk-mq-sysfs.o blk-mq-cpumap.o blk-mq-sched.o ioctl.o \
+ 			genhd.o ioprio.o badblocks.o partitions/ blk-rq-qos.o \
+-			disk-events.o blk-ia-ranges.o early-lookup.o
++			disk-events.o blk-ia-ranges.o early-lookup.o marble-guard.o
+ 
+ obj-$(CONFIG_BLK_DEV_BSG_COMMON) += bsg.o
+ obj-$(CONFIG_BLK_DEV_BSGLIB)	+= bsg-lib.o
+diff --git a/block/blk-core.c b/block/blk-core.c
+index 1bbd19a..d55c433 100644
+--- a/block/blk-core.c
++++ b/block/blk-core.c
+@@ -40,6 +40,7 @@
+ #include <linux/part_stat.h>
+ #include <linux/sched/sysctl.h>
+ #include <linux/blk-crypto.h>
++#include <linux/marble_guard.h>
+ 
+ #define CREATE_TRACE_POINTS
+ #include <trace/events/block.h>
+@@ -806,6 +807,8 @@ void submit_bio_noacct(struct bio *bio)
+ 
+ 	if (should_fail_bio(bio))
+ 		goto end_io;
++	if (!marble_guard_bio(bio))
++		goto end_io;
+ 	bio_check_ro(bio);
+ 	if (!bio_flagged(bio, BIO_REMAPPED)) {
+ 		if (unlikely(bio_check_eod(bio)))
+diff --git a/block/marble-guard-rules.h b/block/marble-guard-rules.h
+new file mode 100644
+index 0000000..4e0720b
+--- /dev/null
++++ b/block/marble-guard-rules.h
+@@ -0,0 +1,69 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* What may be written while the guard is on. Plain C, so that it can be tested on a computer. */
++#ifndef _MARBLE_GUARD_RULES_H
++#define _MARBLE_GUARD_RULES_H
++
++enum marble_guard_mode {
++	MARBLE_GUARD_RO,	/* only the kernel log partition */
++	MARBLE_GUARD_DATA,	/* the same and userdata */
++};
++
++/* Anything unknown is the strictest mode. */
++static inline enum marble_guard_mode marble_guard_parse(const char *text)
++{
++	return text && !strcmp(text, "data") ? MARBLE_GUARD_DATA : MARBLE_GUARD_RO;
++}
++
++/* The name is the partition label, or NULL for a whole disk or a partition without a label. */
++static inline bool marble_guard_partition_ok(enum marble_guard_mode mode, const char *name)
++{
++	if (!name)
++		return false;
++	if (!strcmp(name, "oops"))
++		return true;
++	return mode == MARBLE_GUARD_DATA && !strcmp(name, "userdata");
++}
++
++/* Commands that programs or the driver itself send directly. None of these changes any data. */
++static inline bool marble_guard_scsi_ok(unsigned char opcode)
++{
++	switch (opcode) {
++	case 0x00: /* TEST UNIT READY */
++	case 0x03: /* REQUEST SENSE */
++	case 0x08: /* READ(6) */
++	case 0x12: /* INQUIRY */
++	case 0x1a: /* MODE SENSE(6) */
++	case 0x1b: /* START STOP UNIT, the driver needs it for sleep */
++	case 0x25: /* READ CAPACITY(10) */
++	case 0x28: /* READ(10) */
++	case 0x35: /* SYNCHRONIZE CACHE(10) */
++	case 0x3c: /* READ BUFFER */
++	case 0x4d: /* LOG SENSE */
++	case 0x5a: /* MODE SENSE(10) */
++	case 0x88: /* READ(16) */
++	case 0x91: /* SYNCHRONIZE CACHE(16) */
++	case 0x9e: /* SERVICE ACTION IN(16) */
++	case 0xa0: /* REPORT LUNS */
++	case 0xa2: /* SECURITY PROTOCOL IN */
++	case 0xa3: /* MAINTENANCE IN */
++	case 0xa8: /* READ(12) */
++		return true;
++	}
++	return false;
++}
++
++/* RPMB requests: 2 read counter, 4 read data, 5 read result. 1 sets the key and 3 writes. */
++static inline bool marble_guard_rpmb_ok(unsigned int type)
++{
++	return type == 2 || type == 4 || type == 5;
++}
++
++/* Requests through ufs-bsg: only the queries that read a descriptor, attribute or flag. */
++static inline bool marble_guard_query_ok(unsigned int msgcode, unsigned int function,
++					 unsigned int opcode)
++{
++	return msgcode == 0x16 && function == 0x01 &&
++	       (opcode == 0x1 || opcode == 0x3 || opcode == 0x5);
++}
++
++#endif
+diff --git a/block/marble-guard.c b/block/marble-guard.c
+new file mode 100644
+index 0000000..2a30522
+--- /dev/null
++++ b/block/marble-guard.c
+@@ -0,0 +1,148 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Refuses writes to the phone's storage, for tests of a new kernel next to real user data.
++ *
++ * Every partition is refused except the ones in marble-guard-rules.h, and so are writes to a whole
++ * disk, writes to the RPMB (record of the PIN, key versions) and unknown direct commands. The mode
++ * comes from marble_guard= on the command line and cannot be changed later. Without it the
++ * strictest mode is used. State and counts: /proc/marble_guard.
++ */
++#include <linux/blkdev.h>
++#include <linux/init.h>
++#include <linux/marble_guard.h>
++#include <linux/proc_fs.h>
++#include <linux/scatterlist.h>
++#include <linux/seq_file.h>
++#include <linux/spinlock.h>
++#include <linux/string.h>
++#include <scsi/scsi_cmnd.h>
++#include <scsi/scsi_device.h>
++#include <scsi/scsi_proto.h>
++
++#include "marble-guard-rules.h"
++
++static enum marble_guard_mode mode __ro_after_init = MARBLE_GUARD_RO;
++
++static int __init marble_guard_setup(char *text)
++{
++	mode = marble_guard_parse(text);
++	return 1;
++}
++__setup("marble_guard=", marble_guard_setup);
++
++static struct {
++	char name[40];
++	unsigned long count;
++} refused[48];
++static unsigned long others;
++static DEFINE_SPINLOCK(refused_lock);
++
++static void marble_guard_refuse(const char *name)
++{
++	unsigned long flags, count = 0;
++	int i;
++
++	spin_lock_irqsave(&refused_lock, flags);
++	for (i = 0; i < ARRAY_SIZE(refused); i++) {
++		if (!refused[i].count)
++			strscpy(refused[i].name, name);
++		if (!strncmp(refused[i].name, name, sizeof(refused[i].name) - 1)) {
++			count = ++refused[i].count;
++			break;
++		}
++	}
++	if (!count)
++		others++;
++	spin_unlock_irqrestore(&refused_lock, flags);
++	/* The first ones of each kind, the rest is only counted. */
++	if (count && count <= 3)
++		pr_warn("marble-guard: refused %s, by %s[%d]\n", name, current->comm, current->pid);
++}
++
++bool marble_guard_bio(struct bio *bio)
++{
++	struct block_device *bdev = bio->bi_bdev;
++	const char *disk = bdev->bd_disk->disk_name;
++	const char *label = NULL;
++	char name[40];
++
++	if (likely(!op_is_write(bio_op(bio))))
++		return true;
++	/* Only the UFS disks. Memory and mapped devices end up there again if they write to them. */
++	if (strncmp(disk, "sd", 2))
++		return true;
++	/* An empty flush writes nothing by itself. */
++	if (!bio_sectors(bio) && bio_op(bio) == REQ_OP_WRITE && op_is_flush(bio->bi_opf))
++		return true;
++	if (bdev_is_partition(bdev) && bdev->bd_meta_info && bdev->bd_meta_info->volname[0])
++		label = (const char *)bdev->bd_meta_info->volname;
++	if (marble_guard_partition_ok(mode, label))
++		return true;
++	snprintf(name, sizeof(name), "op %u to %s", bio_op(bio), label ?: disk);
++	marble_guard_refuse(name);
++	return false;
++}
++
++static bool marble_guard_rpmb(struct scsi_cmnd *cmd)
++{
++	unsigned int size = scsi_bufflen(cmd), pos;
++	__be16 type;
++
++	if (!size || size % 512)
++		return false;
++	for (pos = 510; pos < size; pos += 512) {
++		if (sg_pcopy_to_buffer(scsi_sglist(cmd), scsi_sg_count(cmd), &type, sizeof(type),
++				       pos) != sizeof(type))
++			return false;
++		if (!marble_guard_rpmb_ok(be16_to_cpu(type)))
++			return false;
++	}
++	return true;
++}
++
++/* For commands that do not come from the block layer. A refused one gets its result here. */
++bool marble_guard_scsi(struct scsi_cmnd *cmd)
++{
++	unsigned char opcode = cmd->cmnd[0];
++	char name[40];
++
++	if (opcode == SECURITY_PROTOCOL_OUT ? marble_guard_rpmb(cmd) : marble_guard_scsi_ok(opcode))
++		return true;
++	snprintf(name, sizeof(name), "command %02x to lun %llu", opcode, cmd->device->lun);
++	marble_guard_refuse(name);
++	scsi_build_sense(cmd, 0, DATA_PROTECT, 0x27, 0);
++	return false;
++}
++
++bool marble_guard_query(unsigned int msgcode, unsigned int function, unsigned int opcode)
++{
++	char name[40];
++
++	if (marble_guard_query_ok(msgcode, function, opcode))
++		return true;
++	snprintf(name, sizeof(name), "ufs request %x/%x/%x", msgcode, function, opcode);
++	marble_guard_refuse(name);
++	return false;
++}
++
++static int marble_guard_show(struct seq_file *m, void *unused)
++{
++	unsigned long flags;
++	int i;
++
++	seq_printf(m, "mode %s\n", mode == MARBLE_GUARD_DATA ? "data" : "ro");
++	spin_lock_irqsave(&refused_lock, flags);
++	for (i = 0; i < ARRAY_SIZE(refused) && refused[i].count; i++)
++		seq_printf(m, "refused %lu %s\n", refused[i].count, refused[i].name);
++	seq_printf(m, "others %lu\n", others);
++	spin_unlock_irqrestore(&refused_lock, flags);
++	return 0;
++}
++
++static int __init marble_guard_init(void)
++{
++	pr_info("marble-guard: mode %s\n", mode == MARBLE_GUARD_DATA ? "data" : "ro");
++	proc_create_single("marble_guard", 0444, NULL, marble_guard_show);
++	return 0;
++}
++device_initcall(marble_guard_init);
+diff --git a/drivers/scsi/scsi_lib.c b/drivers/scsi/scsi_lib.c
+index 60d6430..1658557 100644
+--- a/drivers/scsi/scsi_lib.c
++++ b/drivers/scsi/scsi_lib.c
+@@ -11,6 +11,7 @@
+ 
+ #include <linux/bio.h>
+ #include <linux/bitops.h>
++#include <linux/marble_guard.h>
+ #include <linux/blkdev.h>
+ #include <linux/completion.h>
+ #include <linux/kernel.h>
+@@ -1656,6 +1657,9 @@ static int scsi_dispatch_cmd(struct scsi_cmnd *cmd)
+ 
+ 	}
+ 
++	if (blk_rq_is_passthrough(scsi_cmd_to_rq(cmd)) && !marble_guard_scsi(cmd))
++		goto done;
++
+ 	trace_scsi_dispatch_cmd_start(cmd);
+ 	rtn = host->hostt->queuecommand(host, cmd);
+ 	if (rtn) {
+diff --git a/drivers/ufs/core/ufs_bsg.c b/drivers/ufs/core/ufs_bsg.c
+index 22f0afe..cc84d31 100644
+--- a/drivers/ufs/core/ufs_bsg.c
++++ b/drivers/ufs/core/ufs_bsg.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <linux/bsg-lib.h>
++#include <linux/marble_guard.h>
+ #include <linux/dma-mapping.h>
+ #include <scsi/scsi.h>
+ #include <scsi/scsi_host.h>
+@@ -144,6 +145,12 @@ static int ufs_bsg_request(struct bsg_job *job)
+ 
+ 	bsg_reply->reply_payload_rcv_len = 0;
+ 
++	if (!marble_guard_query(bsg_request->msgcode, bsg_request->upiu_req.header.query_function,
++				bsg_request->upiu_req.qr.opcode)) {
++		bsg_reply->result = -EPERM;
++		return -EPERM;
++	}
++
+ 	ufshcd_rpm_get_sync(hba);
+ 
+ 	msgcode = bsg_request->msgcode;
+diff --git a/include/linux/marble_guard.h b/include/linux/marble_guard.h
+new file mode 100644
+index 0000000..3c590d4
+--- /dev/null
++++ b/include/linux/marble_guard.h
+@@ -0,0 +1,14 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _LINUX_MARBLE_GUARD_H
++#define _LINUX_MARBLE_GUARD_H
++
++#include <linux/types.h>
++
++struct bio;
++struct scsi_cmnd;
++
++bool marble_guard_bio(struct bio *bio);
++bool marble_guard_scsi(struct scsi_cmnd *cmd);
++bool marble_guard_query(unsigned int msgcode, unsigned int function, unsigned int opcode);
++
++#endif
