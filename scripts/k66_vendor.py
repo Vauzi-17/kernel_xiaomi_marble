@@ -5,7 +5,7 @@ It is mounted as /vendor_dlkm (modules) and its overlay/vendor directory is stac
 ROM's /vendor, so neither of the ROM's own partitions changes.
 
 Usage: k66_vendor.py ARTIFACTS ROM_ETC DSP_BLOBS OUT --data ram|real|session [--kernel 6.6|6.18]
-       [--boot-hal FILE]
+       [--boot-hal FILE] [--extra DIR]
   ROM_ETC    copy of the ROM's /vendor/etc files that are edited here
   DSP_BLOBS  FastRPC libraries and daemons for 6.6 (proprietary, not in this repository)
   --data     ram: a new /data in memory. real: the phone's own. session: the phone's own, but f2fs
@@ -30,6 +30,7 @@ p.add_argument("--data", choices=("ram", "real", "session"), required=True)
 p.add_argument("--kernel", choices=("6.6", "6.18"), default="6.6")
 p.add_argument("--adb-key", type=Path, help="public key to trust, only for /data in RAM")
 p.add_argument("--boot-hal", type=Path, help="the ROM's boot control service, for a session")
+p.add_argument("--extra", type=Path, help="bin/ and etc/ files that replace the ROM's for one experiment")
 args = p.parse_args()
 if (args.data == "session") != bool(args.boot_hal):
     raise SystemExit("--boot-hal belongs to --data session")
@@ -232,6 +233,17 @@ for name, label in (("libadsprpc.so", "same_process_hal_file"), ("libcdsprpc.so"
             raise SystemExit("libcdsprpc.so: unknown version")
         data = data.replace(old, old[:4] + bytes.fromhex("d5018052") + old[8:])
     add(vendor + "lib64/" + name, data, label)
+
+for f in sorted(f for f in (args.extra.rglob("*") if args.extra else ()) if f.is_file()):
+    name = f.relative_to(args.extra).as_posix()
+    if vendor + name in meta or name.split("/")[0] not in ("bin", "etc"):
+        raise SystemExit(f"--extra: {name} is not allowed")
+    body = f.read_bytes().replace(b"\r\n", b"\n")
+    if name.startswith("etc/"):
+        add(vendor + name, body, config)
+    else:
+        add(vendor + name, body, "vendor_qti_init_shell_exec" if name == "bin/init.qti.kernel.sh" else "vendor_file",
+            0o755, "shell")
 
 # Directories, with the attributes the ROM gives them
 for path in {str(Path(f).parents[i].as_posix()) for f in meta for i in range(len(Path(f).parents))} - {"."}:
