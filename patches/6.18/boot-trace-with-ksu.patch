@@ -1,0 +1,14 @@
+Keep the port's boot trace when KernelSU is built in. It only records and draws, and it shows on the
+screen how far a kernel got that leaves no log.
+
+--- a/fs/pstore/Kconfig
++++ b/fs/pstore/Kconfig
+@@ -193,7 +193,7 @@ config PSTORE_BLK_FTRACE_SIZE
+ config MARBLE_BOOT_TRACE
+ 	bool "Marble V3 temporary DRAM checkpoints"
+ 	depends on ARM64_4K_PAGES && ARCH_CAPE && PSTORE_RAM=y && PSTORE_PMSG
+-	depends on PSTORE_CONSOLE && OF && !KSU
++	depends on PSTORE_CONSOLE && OF
+ 	depends on FONT_8x16 && PRINTK
+ 	help
+ 	  Write early boot progress into 256 bytes of the Marble pmsg ring.
