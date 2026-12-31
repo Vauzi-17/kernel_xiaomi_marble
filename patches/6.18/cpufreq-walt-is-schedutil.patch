@@ -1,0 +1,15 @@
+diff --git a/drivers/cpufreq/cpufreq.c b/drivers/cpufreq/cpufreq.c
+index 9178e50..80e1a40 100644
+--- a/drivers/cpufreq/cpufreq.c
++++ b/drivers/cpufreq/cpufreq.c
+@@ -692,6 +692,10 @@ static struct cpufreq_governor *cpufreq_parse_governor(char *str_governor)
+ 	if (t)
+ 		return t;
+ 
++	/* The ROM asks for WALT, which this kernel does not have. */
++	if (!strcmp(str_governor, "walt"))
++		return get_governor("schedutil");
++
+ 	if (request_module("cpufreq_%s", str_governor))
+ 		return NULL;
+ 

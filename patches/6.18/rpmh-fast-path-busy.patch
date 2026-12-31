@@ -1,0 +1,19 @@
+diff --git a/drivers/soc/qcom/rpmh-rsc.c b/drivers/soc/qcom/rpmh-rsc.c
+index ea63766..80eb93c 100644
+--- a/drivers/soc/qcom/rpmh-rsc.c
++++ b/drivers/soc/qcom/rpmh-rsc.c
+@@ -792,8 +792,13 @@ static bool rpmh_rsc_ctrlr_is_busy(struct rsc_drv *drv)
+ 
+ 	max = tcs->offset + tcs->num_tcs;
+ 	set = find_next_bit(drv->tcs_in_use, max, tcs->offset);
++	if (set < max)
++		return true;
+ 
+-	return set < max;
++	/* A fast-path transfer is not in tcs_in_use, only the status shows it. */
++	tcs = &drv->tcs[FAST_PATH_TCS];
++	return tcs->num_tcs &&
++	       !read_tcs_reg(drv, drv->regs[RSC_DRV_STATUS], tcs->offset);
+ }
+ 
+ /* Serialize SDE solver transitions with cache updates and live TCS claims. */

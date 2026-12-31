@@ -1,0 +1,26 @@
+diff --git a/net/qrtr/af_qrtr.c b/net/qrtr/af_qrtr.c
+index c07a881..fea949c 100644
+--- a/net/qrtr/af_qrtr.c
++++ b/net/qrtr/af_qrtr.c
+@@ -17,6 +17,9 @@
+ #define QRTR_PROTO_VER_1 1
+ #define QRTR_PROTO_VER_2 3
+ 
++/* The group that the vendor services run in, as on 6.6. */
++#define AID_VENDOR_QRTR	KGIDT_INIT(2906)
++
+ /* auto-bind range */
+ #define QRTR_MIN_EPH_SOCKET 0x4000
+ #define QRTR_MAX_EPH_SOCKET 0x7fff
+@@ -733,7 +736,10 @@ static int qrtr_port_assign(struct qrtr_sock *ipc, int *port)
+ 	if (!*port) {
+ 		rc = xa_alloc(&qrtr_ports, port, ipc, QRTR_EPH_PORT_RANGE,
+ 				GFP_KERNEL);
+-	} else if (*port < QRTR_MIN_EPH_SOCKET && !capable(CAP_NET_ADMIN)) {
++	} else if (*port < QRTR_MIN_EPH_SOCKET &&
++		   !(capable(CAP_NET_ADMIN) ||
++		     in_egroup_p(AID_VENDOR_QRTR) ||
++		     in_egroup_p(GLOBAL_ROOT_GID))) {
+ 		rc = -EACCES;
+ 	} else if (*port == QRTR_PORT_CTRL) {
+ 		rc = xa_insert(&qrtr_ports, 0, ipc, GFP_KERNEL);
