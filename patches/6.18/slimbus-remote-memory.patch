@@ -1,0 +1,159 @@
+The slimbus master of SM7475 has no IOMMU. Its message queues live in memory of the audio subsystem
+("slimbus_remote_mem" in the device tree), which only the vendor driver knows. The driver of 6.18 asked for
+DMA memory below 4 GiB instead, got none, and Bluetooth audio had no bus. The failed start also released the
+DMA channel twice.
+
+diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
+index 3f50282..705bb03 100644
+--- a/drivers/slimbus/qcom-ngd-ctrl.c
++++ b/drivers/slimbus/qcom-ngd-ctrl.c
+@@ -89,7 +89,8 @@
+ 
+ /* Per spec.max 40 bytes per received message */
+ #define SLIM_MSGQ_BUF_LEN	40
+-#define QCOM_SLIM_NGD_DESC_NUM	32
++/* As in the vendor driver, so that both queues fit into the remote memory */
++#define QCOM_SLIM_NGD_DESC_NUM	30
+ 
+ #define SLIM_MSG_ASM_FIRST_WORD(l, mt, mc, dt, ad) \
+ 		((l) | ((mt) << 5) | ((mc) << 8) | ((dt) << 15) | ((ad) << 16))
+@@ -172,6 +173,9 @@ struct qcom_slim_ngd_ctrl {
+ 	dma_addr_t tx_phys_base;
+ 	void *rx_base;
+ 	void *tx_base;
++	/* Memory of the audio subsystem for both queues, or NULL to use DMA memory */
++	void __iomem *remote;
++	phys_addr_t remote_phys;
+ 	int tx_tail;
+ 	int tx_head;
+ 	u32 ver;
+@@ -532,7 +536,8 @@ static u32 *qcom_slim_ngd_tx_msg_get(struct qcom_slim_ngd_ctrl *ctrl, int len,
+ 
+ 	spin_lock_irqsave(&ctrl->tx_buf_lock, flags);
+ 
+-	if ((ctrl->tx_tail + 1) % QCOM_SLIM_NGD_DESC_NUM == ctrl->tx_head) {
++	if (!ctrl->dma_tx_channel ||
++	    (ctrl->tx_tail + 1) % QCOM_SLIM_NGD_DESC_NUM == ctrl->tx_head) {
+ 		spin_unlock_irqrestore(&ctrl->tx_buf_lock, flags);
+ 		return NULL;
+ 	}
+@@ -625,8 +630,14 @@ static void qcom_slim_ngd_rx_msgq_cb(void *args)
+ {
+ 	struct qcom_slim_ngd_dma_desc *desc = args;
+ 	struct qcom_slim_ngd_ctrl *ctrl = desc->ctrl;
++	u8 buf[SLIM_MSGQ_BUF_LEN];
+ 
+-	qcom_slim_ngd_rx(ctrl, (u8 *)desc->base);
++	/* Remote memory does not allow the unaligned accesses of memcpy() */
++	if (ctrl->remote)
++		memcpy_fromio(buf, (void __iomem *)desc->base, sizeof(buf));
++	else
++		memcpy(buf, desc->base, sizeof(buf));
++	qcom_slim_ngd_rx(ctrl, buf);
+ 	/* Add descriptor back to the queue */
+ 	desc->desc = dmaengine_prep_slave_single(ctrl->dma_rx_channel,
+ 					desc->phys, SLIM_MSGQ_BUF_LEN,
+@@ -685,8 +696,14 @@ static int qcom_slim_ngd_init_rx_msgq(struct qcom_slim_ngd_ctrl *ctrl)
+ 	}
+ 
+ 	size = QCOM_SLIM_NGD_DESC_NUM * SLIM_MSGQ_BUF_LEN;
+-	ctrl->rx_base = dma_alloc_coherent(dev, size, &ctrl->rx_phys_base,
+-					   GFP_KERNEL);
++	if (ctrl->remote) {
++		memset_io(ctrl->remote, 0, size);
++		ctrl->rx_base = (void __force *)ctrl->remote;
++		ctrl->rx_phys_base = ctrl->remote_phys;
++	} else {
++		ctrl->rx_base = dma_alloc_coherent(dev, size, &ctrl->rx_phys_base,
++						   GFP_KERNEL);
++	}
+ 	if (!ctrl->rx_base) {
+ 		ret = -ENOMEM;
+ 		goto rel_rx;
+@@ -701,9 +718,12 @@ static int qcom_slim_ngd_init_rx_msgq(struct qcom_slim_ngd_ctrl *ctrl)
+ 	return 0;
+ 
+ rx_post_err:
+-	dma_free_coherent(dev, size, ctrl->rx_base, ctrl->rx_phys_base);
++	if (!ctrl->remote)
++		dma_free_coherent(dev, size, ctrl->rx_base, ctrl->rx_phys_base);
+ rel_rx:
+ 	dma_release_channel(ctrl->dma_rx_channel);
++	/* qcom_slim_ngd_exit_dma() must not release it again */
++	ctrl->dma_rx_channel = NULL;
+ 	return ret;
+ }
+ 
+@@ -723,8 +743,16 @@ static int qcom_slim_ngd_init_tx_msgq(struct qcom_slim_ngd_ctrl *ctrl)
+ 	}
+ 
+ 	size = ((QCOM_SLIM_NGD_DESC_NUM + 1) * SLIM_MSGQ_BUF_LEN);
+-	ctrl->tx_base = dma_alloc_coherent(dev, size, &ctrl->tx_phys_base,
+-					   GFP_KERNEL);
++	if (ctrl->remote) {
++		int offset = QCOM_SLIM_NGD_DESC_NUM * SLIM_MSGQ_BUF_LEN;
++
++		memset_io(ctrl->remote + offset, 0, size);
++		ctrl->tx_base = (void __force *)ctrl->remote + offset;
++		ctrl->tx_phys_base = ctrl->remote_phys + offset;
++	} else {
++		ctrl->tx_base = dma_alloc_coherent(dev, size, &ctrl->tx_phys_base,
++						   GFP_KERNEL);
++	}
+ 	if (!ctrl->tx_base) {
+ 		ret = -EINVAL;
+ 		goto rel_tx;
+@@ -738,6 +766,7 @@ static int qcom_slim_ngd_init_tx_msgq(struct qcom_slim_ngd_ctrl *ctrl)
+ 	return 0;
+ rel_tx:
+ 	dma_release_channel(ctrl->dma_tx_channel);
++	ctrl->dma_tx_channel = NULL;
+ 	return ret;
+ }
+ 
+@@ -881,8 +910,13 @@ static int qcom_slim_ngd_xfer_msg(struct slim_controller *sctrl,
+ 		*(puc++) = (txn->ec >> 8) & 0xFF;
+ 	}
+ 
+-	if (txn->msg && txn->msg->wbuf)
+-		memcpy(puc, txn->msg->wbuf, txn->msg->num_bytes);
++	if (txn->msg && txn->msg->wbuf) {
++		if (ctrl->remote)
++			memcpy_toio((void __iomem *)puc, txn->msg->wbuf,
++				    txn->msg->num_bytes);
++		else
++			memcpy(puc, txn->msg->wbuf, txn->msg->num_bytes);
++	}
+ 
+ 	mutex_lock(&ctrl->tx_lock);
+ 	ret = qcom_slim_ngd_tx_msg_post(ctrl, pbuf, txn->rl);
+@@ -1598,6 +1632,7 @@ static int qcom_slim_ngd_ctrl_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+ 	struct qcom_slim_ngd_ctrl *ctrl;
++	struct resource *remote;
+ 	int irq;
+ 	int ret;
+ 	struct pdr_service *pds;
+@@ -1612,6 +1647,21 @@ static int qcom_slim_ngd_ctrl_probe(struct platform_device *pdev)
+ 	if (IS_ERR(ctrl->base))
+ 		return PTR_ERR(ctrl->base);
+ 
++	/* Without an IOMMU the bus master can only reach this memory */
++	remote = platform_get_resource_byname(pdev, IORESOURCE_MEM,
++					      "slimbus_remote_mem");
++	if (remote) {
++		if (resource_size(remote) < (2 * QCOM_SLIM_NGD_DESC_NUM + 1) *
++		    SLIM_MSGQ_BUF_LEN)
++			return dev_err_probe(dev, -EINVAL, "remote memory too small\n");
++
++		ctrl->remote_phys = remote->start;
++		ctrl->remote = devm_ioremap(dev, remote->start,
++					    resource_size(remote));
++		if (!ctrl->remote)
++			return -ENOMEM;
++	}
++
+ 	irq = platform_get_irq(pdev, 0);
+ 	if (irq < 0)
+ 		return irq;
