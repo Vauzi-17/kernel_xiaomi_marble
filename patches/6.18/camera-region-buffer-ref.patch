@@ -1,0 +1,16 @@
+The heap of the camera processor was taken once and put twice: by the SMMU region and by the memory manager.
+The second put used a buffer that was free already. 6.18 notices it: "imbalanced put on file reference count".
+
+diff --git a/qcom/opensource/camera-kernel/drivers/cam_smmu/cam_smmu_api.c b/qcom/opensource/camera-kernel/drivers/cam_smmu/cam_smmu_api.c
+index 8dbbcdb..5ad5643 100644
+--- a/qcom/opensource/camera-kernel/drivers/cam_smmu/cam_smmu_api.c
++++ b/qcom/opensource/camera-kernel/drivers/cam_smmu/cam_smmu_api.c
+@@ -1975,6 +1975,8 @@ int cam_smmu_reserve_buf_region(enum cam_smmu_region_id region,
+ 		goto err_out;
+ 	}
+ 
++	/* Both this region and the caller put the buffer in the end */
++	get_dma_buf(buf);
+ 	buf_info->buf = buf;
+ 	buf_info->attach = dma_buf_attach(buf_info->buf,
+ 		cb_info->dev);
