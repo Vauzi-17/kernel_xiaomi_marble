@@ -1,0 +1,19 @@
+The display driver gives the memory of the boot splash back when the splash ends. The diagnostic device
+tree overlay marks that memory no-map, and the check for it was only built together with the boot trace.
+Without the trace such pages went to the allocator and the kernel died about three seconds after the start.
+
+--- a/qcom/opensource/display-drivers/msm/sde/sde_kms.c
++++ b/qcom/opensource/display-drivers/msm/sde/sde_kms.c
+@@ -796,11 +796,9 @@ static int _sde_kms_release_shared_buffer(unsigned long mem_addr,
+ #endif
+ 
+ 	for (pfn_idx = pfn_start; pfn_idx < pfn_end; pfn_idx++) {
+-#ifdef CONFIG_MARBLE_BOOT_TRACE
+-		/* Never donate the diagnostic no-map reservation to the buddy. */
++		/* Never donate a no-map reservation to the buddy. */
+ 		if (!pfn_is_map_memory(pfn_idx))
+ 			continue;
+-#endif
+ 		free_reserved_page(pfn_to_page(pfn_idx));
+ 	}
+ 
