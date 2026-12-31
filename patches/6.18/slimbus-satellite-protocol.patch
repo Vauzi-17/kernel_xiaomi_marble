@@ -1,0 +1,116 @@
+Bluetooth sound was silent on 6.18: the audio subsystem numbers the SLIMbus transport protocols with a reserved 1, so
+PUSH is 2 for it, and it wants the frequency locked bit on every exact rate. Without both, only about 5 percent of the
+samples were taken. Seen by recording the same headset on 6.6 (86 24 22 8b) and 6.18 (86 24 21 0b). The channel is also
+taken out of the frame again when a stream ends, as on 6.6.
+
+diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
+index 705bb03..7230bb5 100644
+--- a/drivers/slimbus/qcom-ngd-ctrl.c
++++ b/drivers/slimbus/qcom-ngd-ctrl.c
+@@ -81,6 +81,9 @@
+ #define SLIM_USR_MC_DISCONNECT_PORT	0x2E
+ #define SLIM_USR_MC_REPEAT_CHANGE_VALUE	0x0
+ 
++/* Channel control of SLIM_USR_MC_CHAN_CTRL: 0 activate, 1 suspend, 2 remove */
++#define SLIM_CH_REMOVE			2
++
+ #define SLIM_RX_MSGQ_TIMEOUT_VAL	0x10000
+ 
+ #define SLIM_LA_MGR	0xFF
+@@ -1069,14 +1072,13 @@ static int qcom_slim_ngd_enable_stream(struct slim_stream_runtime *rt)
+ 				wbuf[txn.msg->num_bytes] |= BIT(5);
+ 
+ 			txn.msg->num_bytes++;
+-			wbuf[txn.msg->num_bytes++] = exp << 4 | rt->prot;
++			/* The satellite reserves 1: PUSH is 2 there and PULL is 3 */
++			wbuf[txn.msg->num_bytes++] = exp << 4 |
++				(rt->prot == SLIM_PROTO_ISO ? 0 : rt->prot + 1);
+ 
+-			if (rt->prot == SLIM_PROTO_ISO)
+-				wbuf[txn.msg->num_bytes++] =
+-						port->ch.prrate |
+-						SLIM_CHANNEL_CONTENT_FL;
+-			else
+-				wbuf[txn.msg->num_bytes++] =  port->ch.prrate;
++			/* Every rate of the presence rate table is exact, so locked */
++			wbuf[txn.msg->num_bytes++] = port->ch.prrate |
++						     SLIM_CHANNEL_CONTENT_FL;
+ 
+ 			ret = slim_alloc_txn_tid(ctrl, &txn);
+ 			if (ret) {
+@@ -1120,6 +1122,67 @@ static int qcom_slim_ngd_enable_stream(struct slim_stream_runtime *rt)
+ 	return ret;
+ }
+ 
++/* Take the channels out of the frame, as the vendor driver does */
++static int qcom_slim_ngd_disable_stream(struct slim_stream_runtime *rt)
++{
++	struct slim_device *sdev = rt->dev;
++	struct slim_controller *ctrl = sdev->ctrl;
++	struct slim_val_inf msg =  {0};
++	u8 wbuf[SLIM_MSGQ_BUF_LEN];
++	u8 rbuf[SLIM_MSGQ_BUF_LEN];
++	struct slim_msg_txn txn = {0,};
++	int i, ret;
++
++	txn.mt = SLIM_MSG_MT_DEST_REFERRED_USER;
++	txn.dt = SLIM_MSG_DEST_LOGICALADDR;
++	txn.la = SLIM_LA_MGR;
++	txn.msg = &msg;
++	txn.msg->wbuf = wbuf;
++	txn.msg->rbuf = rbuf;
++
++	ret = slim_alloc_txn_tid(ctrl, &txn);
++	if (ret) {
++		dev_err(&sdev->dev, "Fail to allocate TID\n");
++		return ret;
++	}
++
++	wbuf[txn.msg->num_bytes++] = SLIM_CH_REMOVE << 6 | (sdev->laddr & 0x1f);
++	wbuf[txn.msg->num_bytes++] = txn.tid;
++	for (i = 0; i < rt->num_ports; i++)
++		wbuf[txn.msg->num_bytes++] = rt->ports[i].ch.id;
++
++	txn.mc = SLIM_USR_MC_CHAN_CTRL;
++	txn.rl = txn.msg->num_bytes + 4;
++	ret = qcom_slim_ngd_xfer_msg_sync(ctrl, &txn);
++	if (ret) {
++		slim_free_txn_tid(ctrl, &txn);
++		dev_err(&sdev->dev, "TX timed out:MC:0x%x,mt:0x%x", txn.mc,
++				txn.mt);
++		return ret;
++	}
++
++	txn.mc = SLIM_USR_MC_RECONFIG_NOW;
++	txn.msg->num_bytes = 2;
++	txn.rl = txn.msg->num_bytes + 4;
++
++	ret = slim_alloc_txn_tid(ctrl, &txn);
++	if (ret) {
++		dev_err(&sdev->dev, "Fail to allocate TID\n");
++		return ret;
++	}
++
++	wbuf[0] = txn.tid;
++	wbuf[1] = sdev->laddr;
++	ret = qcom_slim_ngd_xfer_msg_sync(ctrl, &txn);
++	if (ret) {
++		slim_free_txn_tid(ctrl, &txn);
++		dev_err(&sdev->dev, "TX timed out:MC:0x%x,mt:0x%x", txn.mc,
++				txn.mt);
++	}
++
++	return ret;
++}
++
+ static int qcom_slim_ngd_get_laddr(struct slim_controller *ctrl,
+ 				   struct slim_eaddr *ea, u8 *laddr)
+ {
+@@ -1681,6 +1744,7 @@ static int qcom_slim_ngd_ctrl_probe(struct platform_device *pdev)
+ 	ctrl->ctrl.clkgear = SLIM_MAX_CLK_GEAR;
+ 	ctrl->ctrl.get_laddr = qcom_slim_ngd_get_laddr;
+ 	ctrl->ctrl.enable_stream = qcom_slim_ngd_enable_stream;
++	ctrl->ctrl.disable_stream = qcom_slim_ngd_disable_stream;
+ 	ctrl->ctrl.xfer_msg = qcom_slim_ngd_xfer_msg;
+ 	ctrl->ctrl.wakeup = NULL;
+ 	ctrl->state = QCOM_SLIM_NGD_CTRL_DOWN;

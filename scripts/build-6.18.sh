@@ -75,13 +75,13 @@ case "${1:?step}" in
     for p in drivers/kgsl-gen7-ahb-cntl drivers/kgsl-lazy-memory drivers/sde-scaler-v2-old-hal; do
       (cd "$tree/modules" && git apply --verbose "$root/patches/$p.patch")
     done
-    for p in display-keep-nomap-splash display-retry-stuck-reset display-close-boot-splash kgsl-start-worker-threads video-queue-wait-ops camera-region-buffer-ref; do
+    for p in display-keep-nomap-splash display-retry-stuck-reset display-close-boot-splash kgsl-start-worker-threads video-queue-wait-ops camera-region-buffer-ref audio-swr-register-size; do
       (cd "$tree/modules" && git apply --verbose "$root/patches/6.18/$p.patch")
     done
     for p in devicetree/gpu-levels-ddr-boost devicetree/panel-size-mm; do
       (cd "$tree/devicetrees" && git apply --verbose "$root/patches/$p.patch")
     done
-    for p in ufs-keep-gdsc-on ufs-samsung-signal ufs-no-clock-scaling ufs-clock-request ufs-scaling-steps ufs-unipro-clock mtdoops-16mib smmu-flush-after-unmap marble-guard marble-guard-log marble-guard-keep marble-guard-use fscrypt-old-provisioning-key overlay-caller-creds adc-charger-scales adc-tm5-drop-val-int-check adc7-wait-for-eoc scm-64bit-dma qrtr-more-lookups qrtr-vendor-group cpufreq-walt-is-schedutil rpmh-fast-path-busy socinfo-vendor-files reboot-to-fastboot slimbus-remote-memory ffs-linear-by-default selinux-firmware-load-old-policy; do
+    for p in ufs-keep-gdsc-on ufs-samsung-signal ufs-no-clock-scaling ufs-clock-request ufs-scaling-steps ufs-unipro-clock mtdoops-16mib smmu-flush-after-unmap marble-guard marble-guard-log marble-guard-keep marble-guard-use fscrypt-old-provisioning-key overlay-caller-creds adc-charger-scales adc-tm5-drop-val-int-check adc7-wait-for-eoc scm-64bit-dma qrtr-more-lookups qrtr-vendor-group cpufreq-walt-is-schedutil rpmh-fast-path-busy socinfo-vendor-files reboot-to-fastboot slimbus-remote-memory slimbus-satellite-protocol pm-sleep-test-module ffs-linear-by-default selinux-firmware-load-old-policy; do
       (cd "$tree/common" && git apply --verbose "$root/patches/6.18/$p.patch")
     done
     # KernelSU-Next, built in. Its Kbuild derives the version from the history and the branch name,
@@ -152,6 +152,8 @@ case "${1:?step}" in
     cp "$out/arch/arm64/boot/Image" "$out/.config" "$out/System.map" "$dist/"
     cp "$out"/arch/arm64/boot/dts/marble/*.dtb* "$dist/"
     cp "$out/certs/signing_key.x509" "$dist/"
+    # Never in the module partition, only loaded by hand for a test.
+    llvm-strip --strip-debug "$out/kernel/power/marble_sleep_test.ko" -o "$dist/marble_sleep_test.ko"
     # Hidden from /proc/kallsyms, so only the ELF map can prove them.
     for name in ksu_handle_setresuid ksu_handle_sys_reboot susfs_init; do
       grep -qE " $name(\.llvm\.[0-9]+)?\$" "$dist/System.map" || { echo "missing root symbol: $name"; exit 1; }

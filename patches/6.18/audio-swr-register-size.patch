@@ -1,0 +1,128 @@
+The register access of the 3.5 mm jack codec read the register size out of struct regmap, through a private copy of
+the regmap header of an old kernel. In 6.18 the fields moved by eight bytes, so every access failed with
+"register size 2 bytes not supported" and neither the plug nor the headphones worked.
+
+diff --git a/qcom/opensource/audio-kernel/soc/regmap-swr.c b/qcom/opensource/audio-kernel/soc/regmap-swr.c
+index 4d8fbb8..7be98aa 100644
+--- a/qcom/opensource/audio-kernel/soc/regmap-swr.c
++++ b/qcom/opensource/audio-kernel/soc/regmap-swr.c
+@@ -10,8 +10,13 @@
+ #include <linux/module.h>
+ #include <linux/init.h>
+ #include <soc/soundwire.h>
+-#include <soc/internal.h>
+ 
++/*
++ * Every SoundWire device has 16 bit registers with 8 bit values and no padding. struct regmap is private
++ * to the regmap core and moves between kernels, so its fields are not read here.
++ */
++#define SWR_REG_BYTES	2
++#define SWR_VAL_BYTES	1
+ 
+ static int regmap_swr_gather_write(void *context,
+ 				const void *reg, size_t reg_size,
+@@ -30,7 +35,7 @@ static int regmap_swr_gather_write(void *context,
+ 		dev_err(dev, "%s: regmap is NULL\n", __func__);
+ 		return -EINVAL;
+ 	}
+-	addr_bytes = map->format.reg_bytes;
++	addr_bytes = SWR_REG_BYTES;
+ 	if (swr == NULL) {
+ 		dev_err(dev, "%s: swr device is NULL\n", __func__);
+ 		return -EINVAL;
+@@ -41,7 +46,7 @@ static int regmap_swr_gather_write(void *context,
+ 		return -EINVAL;
+ 	}
+ 	reg_addr = *(u16 *)reg;
+-	val_bytes = map->format.val_bytes;
++	val_bytes = SWR_VAL_BYTES;
+ 	/* val_len = val_bytes * val_count */
+ 	for (i = 0; i < (val_len / val_bytes); i++) {
+ 		value = (u8 *)val + (val_bytes * i);
+@@ -81,9 +86,9 @@ static int regmap_swr_raw_multi_reg_write(void *context, const void *data,
+ 		return -EINVAL;
+ 	}
+ 
+-	addr_bytes = map->format.reg_bytes;
+-	val_bytes = map->format.val_bytes;
+-	pad_bytes = map->format.pad_bytes;
++	addr_bytes = SWR_REG_BYTES;
++	val_bytes = SWR_VAL_BYTES;
++	pad_bytes = 0;
+ 
+ 	if (addr_bytes + val_bytes + pad_bytes == 0) {
+ 		dev_err(dev, "%s: sum of addr, value and pad is 0\n", __func__);
+@@ -104,9 +109,9 @@ static int regmap_swr_raw_multi_reg_write(void *context, const void *data,
+ 	buf = (u8 *)data;
+ 	for (i = 0; i < num_regs; i++) {
+ 		reg[i] = *(u16 *)buf;
+-		buf += (map->format.reg_bytes + map->format.pad_bytes);
++		buf += addr_bytes + pad_bytes;
+ 		val[i] = *buf;
+-		buf += map->format.val_bytes;
++		buf += val_bytes;
+ 	}
+ 	ret = swr_bulk_write(swr, swr->dev_num, reg, val, num_regs);
+ 	if (ret)
+@@ -130,9 +135,9 @@ static int regmap_swr_write(void *context, const void *data, size_t count)
+ 		dev_err(dev, "%s: regmap is NULL\n", __func__);
+ 		return -EINVAL;
+ 	}
+-	addr_bytes = map->format.reg_bytes;
+-	val_bytes = map->format.val_bytes;
+-	pad_bytes = map->format.pad_bytes;
++	addr_bytes = SWR_REG_BYTES;
++	val_bytes = SWR_VAL_BYTES;
++	pad_bytes = 0;
+ 
+ 	WARN_ON(count < addr_bytes);
+ 
+@@ -159,7 +164,7 @@ static int regmap_swr_read(void *context,
+ 		dev_err(dev, "%s: regmap is NULL\n", __func__);
+ 		return -EINVAL;
+ 	}
+-	addr_bytes = map->format.reg_bytes;
++	addr_bytes = SWR_REG_BYTES;
+ 	if (swr == NULL) {
+ 		dev_err(dev, "%s: swr is NULL\n", __func__);
+ 		return -EINVAL;
+@@ -185,11 +190,27 @@ static struct regmap_bus regmap_swr = {
+ 	.val_format_endian_default = REGMAP_ENDIAN_NATIVE,
+ };
+ 
++static int regmap_swr_check(struct swr_device *swr, const struct regmap_config *config)
++{
++	if (config->reg_bits == SWR_REG_BYTES * BITS_PER_BYTE &&
++	    config->val_bits == SWR_VAL_BYTES * BITS_PER_BYTE && !config->pad_bits)
++		return 0;
++
++	dev_err(&swr->dev, "%s: %d bit registers with %d bit values not supported\n",
++		__func__, config->reg_bits, config->val_bits);
++	return -EINVAL;
++}
++
+ struct regmap *__regmap_init_swr(struct swr_device *swr,
+ 				 const struct regmap_config *config,
+ 				 struct lock_class_key *lock_key,
+ 				 const char *lock_name)
+ {
++	int ret = regmap_swr_check(swr, config);
++
++	if (ret)
++		return ERR_PTR(ret);
++
+ 	return __regmap_init(&swr->dev, &regmap_swr, &swr->dev, config,
+ 			   lock_key, lock_name);
+ }
+@@ -200,6 +221,11 @@ struct regmap *__devm_regmap_init_swr(struct swr_device *swr,
+ 				      struct lock_class_key *lock_key,
+ 				      const char *lock_name)
+ {
++	int ret = regmap_swr_check(swr, config);
++
++	if (ret)
++		return ERR_PTR(ret);
++
+ 	return __devm_regmap_init(&swr->dev, &regmap_swr, &swr->dev, config,
+ 				lock_key, lock_name);
+ }

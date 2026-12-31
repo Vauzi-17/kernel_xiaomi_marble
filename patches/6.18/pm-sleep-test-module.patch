@@ -1,0 +1,149 @@
+diff --git a/kernel/power/Makefile b/kernel/power/Makefile
+index 3e84020..7d14530 100644
+--- a/kernel/power/Makefile
++++ b/kernel/power/Makefile
+@@ -23,3 +23,6 @@ obj-$(CONFIG_MAGIC_SYSRQ)	+= poweroff.o
+ 
+ obj-$(CONFIG_SUSPEND)		+= wakeup_reason.o
+ obj-$(CONFIG_ENERGY_MODEL)	+= energy_model.o
++
++# Only a module: loaded by hand to find the step of the sleep that kills the phone.
++obj-m				+= marble_sleep_test.o
+diff --git a/kernel/power/marble_sleep_test.c b/kernel/power/marble_sleep_test.c
+new file mode 100644
+index 0000000..4659ad9
+--- /dev/null
++++ b/kernel/power/marble_sleep_test.c
+@@ -0,0 +1,132 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * marble_sleep_test: find the step of the system sleep that kills the phone.
++ *
++ * Loaded by hand for one test, never at boot. It takes the place of dpm_run_callback(), which runs
++ * every power callback of every device.
++ *
++ * step=1 run the late and noirq callbacks of "device" right after its normal suspend callback, while
++ *        the storage is kept awake, so that an error message can still be saved (pm_test: devices). The
++ *        pause before each one lets the log reach the storage; all four stay below the 25 s of the
++ *        suspend watchdog.
++ * step=2 end the sleep before the interrupts are switched off
++ * step=3 switch the interrupts off, but run no noirq callback at all
++ * step=4 run all noirq callbacks except those of "device"
++ * step=5 run only the noirq callbacks of "device"
++ */
++#include <linux/delay.h>
++#include <linux/device.h>
++#include <linux/kprobes.h>
++#include <linux/module.h>
++#include <linux/pm_runtime.h>
++#include <linux/string.h>
++
++static int step;
++module_param(step, int, 0644);
++static char *device = "0000:01:00.0";
++module_param(device, charp, 0444);
++static unsigned int pause_ms = 4000;
++module_param(pause_ms, uint, 0644);
++
++/* The storage and what it needs. Everything else it uses stays on as long as it holds its votes. */
++static const char * const storage[] = { "1d84000.ufshc", "1d80000.ufsphy_mem", "15000000.apps-smmu" };
++
++static bool is_storage(struct device *dev)
++{
++	int i;
++
++	for (; dev; dev = dev->parent)
++		for (i = 0; i < ARRAY_SIZE(storage); i++)
++			if (!strcmp(dev_name(dev), storage[i]))
++				return true;
++	return false;
++}
++
++static int one(struct device *dev, const char *name, int (*cb)(struct device *))
++{
++	int ret;
++
++	pr_info("marble_sleep_test: %s %s starts\n", dev_name(dev), name);
++	msleep(pause_ms);
++	ret = cb ? cb(dev) : 0;
++	pr_info("marble_sleep_test: %s %s returned %d\n", dev_name(dev), name, ret);
++	return ret;
++}
++
++static int early_steps(struct device *dev)
++{
++	const struct dev_pm_ops *pm = dev->bus ? dev->bus->pm : NULL;
++	int ret;
++
++	if (!pm)
++		return 0;
++	__pm_runtime_disable(dev, false);
++	ret = one(dev, "suspend_late", pm->suspend_late);
++	if (!ret) {
++		ret = one(dev, "suspend_noirq", pm->suspend_noirq);
++		if (!ret)
++			ret = one(dev, "resume_noirq", pm->resume_noirq);
++		one(dev, "resume_early", pm->resume_early);
++	}
++	pm_runtime_enable(dev);
++	return ret;
++}
++
++static int run_callback(int (*cb)(struct device *), struct device *dev, pm_message_t state,
++			const char *info)
++{
++	bool noirq = info && !strncmp(info, "noirq ", 6);
++	bool late = info && !strncmp(info, "late ", 5);
++	bool ours = !strcmp(dev_name(dev), device);
++	int ret;
++
++	if (!cb)
++		return 0;
++	if (step == 1 && is_storage(dev))
++		return 0;
++	if (noirq && (step == 3 || (step == 4 && ours) || (step == 5 && !ours)))
++		return 0;
++	ret = cb(dev);
++	if (ret)
++		pr_info("marble_sleep_test: %s %pS returned %d\n", dev_name(dev), cb, ret);
++	else if (step == 1 && ours && !late && !noirq && state.event == PM_EVENT_SUSPEND)
++		early_steps(dev);
++	return ret;
++}
++
++static int replace_run(struct kprobe *p, struct pt_regs *regs)
++{
++	instruction_pointer_set(regs, (unsigned long)run_callback);
++	return 1;
++}
++
++static int refuse_noirq(struct kprobe *p, struct pt_regs *regs)
++{
++	if (step != 2)
++		return 0;
++	regs_set_return_value(regs, -EBUSY);
++	instruction_pointer_set(regs, procedure_link_pointer(regs));
++	return 1;
++}
++
++static struct kprobe run_probe = { .symbol_name = "dpm_run_callback", .pre_handler = replace_run };
++static struct kprobe noirq_probe = { .symbol_name = "dpm_suspend_noirq", .pre_handler = refuse_noirq };
++static struct kprobe *probes[] = { &run_probe, &noirq_probe };
++
++static int __init sleep_test_init(void)
++{
++	int ret = register_kprobes(probes, ARRAY_SIZE(probes));
++
++	pr_info("marble_sleep_test: step %d, device %s, ready %d\n", step, device, ret);
++	return ret;
++}
++
++static void __exit sleep_test_exit(void)
++{
++	unregister_kprobes(probes, ARRAY_SIZE(probes));
++}
++
++module_init(sleep_test_init);
++module_exit(sleep_test_exit);
++MODULE_DESCRIPTION("Find the step of the system sleep that kills the phone");
++MODULE_LICENSE("GPL");
