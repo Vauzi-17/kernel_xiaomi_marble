@@ -1,8 +1,183 @@
-The slimbus master of SM7475 has no IOMMU. Its message queues live in memory of the audio subsystem
-("slimbus_remote_mem" in the device tree), which only the vendor driver knows. The driver of 6.18 asked for
-DMA memory below 4 GiB instead, got none, and Bluetooth audio had no bus. The failed start also released the
-DMA channel twice.
+The slimbus master of SM7475 and its DMA engine (BAM) have no IOMMU. The message queues and the descriptor
+fifos live in memory of the audio subsystem ("slimbus_remote_mem" and "bam_remote_mem" in the device tree),
+which only the vendor drivers know. The slimbus driver of 6.18 asked for DMA memory below 4 GiB instead and got
+none, and the BAM used ordinary memory that the audio subsystem can not reach. So the audio subsystem never
+answered and Bluetooth audio had no bus. The failed start also released the DMA channel twice.
 
+diff --git a/drivers/dma/qcom/bam_dma.c b/drivers/dma/qcom/bam_dma.c
+index 2cf0601..49ae276 100644
+--- a/drivers/dma/qcom/bam_dma.c
++++ b/drivers/dma/qcom/bam_dma.c
+@@ -339,7 +339,9 @@ static const struct reg_offset_data bam_v1_7_reg_info[] = {
+ #define P_SW_OFSTS_MASK		0xffff
+ 
+ #define BAM_DESC_FIFO_SIZE	SZ_32K
+-#define MAX_DESCRIPTORS (BAM_DESC_FIFO_SIZE / sizeof(struct bam_desc_hw) - 1)
++/* As in the vendor driver: the remote memory holds one small fifo for each channel in use */
++#define BAM_REMOTE_FIFO_SIZE	SZ_256
++#define MAX_DESCRIPTORS (bchan->bdev->desc_fifo_size / sizeof(struct bam_desc_hw) - 1)
+ #define BAM_FIFO_SIZE	(SZ_32K - 8)
+ #define IS_BUSY(chan)	(CIRC_SPACE(bchan->tail, bchan->head,\
+ 			 MAX_DESCRIPTORS + 1) == 0)
+@@ -393,6 +395,15 @@ struct bam_device {
+ 
+ 	const struct reg_offset_data *layout;
+ 
++	/* Size of the descriptor fifo of a channel */
++	u32 desc_fifo_size;
++	/* Memory that a BAM without IOMMU needs for its fifos, or NULL to use DMA memory */
++	void __iomem *remote;
++	phys_addr_t remote_phys;
++	unsigned int remote_slots;
++	/* Protected by the lock of the dmaengine core, as all channel requests */
++	unsigned long remote_used;
++
+ 	struct clk *bamclk;
+ 	int irq;
+ 
+@@ -500,7 +511,8 @@ static void bam_chan_init_hw(struct bam_chan *bchan,
+ 	 */
+ 	writel_relaxed(ALIGN(bchan->fifo_phys, sizeof(struct bam_desc_hw)),
+ 			bam_addr(bdev, bchan->id, BAM_P_DESC_FIFO_ADDR));
+-	writel_relaxed(BAM_FIFO_SIZE,
++	/* The hardware wraps where the driver does */
++	writel_relaxed(MAX_DESCRIPTORS * sizeof(struct bam_desc_hw),
+ 			bam_addr(bdev, bchan->id, BAM_P_FIFO_SIZES));
+ 
+ 	/* enable the per pipe interrupts, enable EOT, ERR, and INT irqs */
+@@ -529,6 +541,46 @@ static void bam_chan_init_hw(struct bam_chan *bchan,
+ 	bchan->tail = 0;
+ }
+ 
++static void bam_alloc_remote_fifo(struct bam_chan *bchan)
++{
++	struct bam_device *bdev = bchan->bdev;
++	unsigned int slot = find_first_zero_bit(&bdev->remote_used,
++						bdev->remote_slots);
++
++	if (slot >= bdev->remote_slots)
++		return;
++
++	__set_bit(slot, &bdev->remote_used);
++	memset_io(bdev->remote + slot * BAM_REMOTE_FIFO_SIZE, 0,
++		  BAM_REMOTE_FIFO_SIZE);
++	bchan->fifo_virt = (void __force *)bdev->remote +
++		slot * BAM_REMOTE_FIFO_SIZE;
++	bchan->fifo_phys = bdev->remote_phys + slot * BAM_REMOTE_FIFO_SIZE;
++}
++
++static void bam_free_fifo(struct bam_chan *bchan)
++{
++	struct bam_device *bdev = bchan->bdev;
++
++	if (bdev->remote)
++		__clear_bit((bchan->fifo_phys - bdev->remote_phys) /
++			    BAM_REMOTE_FIFO_SIZE, &bdev->remote_used);
++	else
++		dma_free_wc(bdev->dev, BAM_DESC_FIFO_SIZE, bchan->fifo_virt,
++			    bchan->fifo_phys);
++	bchan->fifo_virt = NULL;
++}
++
++static void bam_write_fifo(struct bam_chan *bchan, struct bam_desc_hw *to,
++			   const struct bam_desc_hw *from, size_t count)
++{
++	/* Remote memory does not allow the unaligned accesses of memcpy() */
++	if (bchan->bdev->remote)
++		memcpy_toio((void __iomem *)to, from, count * sizeof(*from));
++	else
++		memcpy(to, from, count * sizeof(*from));
++}
++
+ /**
+  * bam_alloc_chan - Allocate channel resources for DMA channel.
+  * @chan: specified channel
+@@ -544,8 +596,11 @@ static int bam_alloc_chan(struct dma_chan *chan)
+ 		return 0;
+ 
+ 	/* allocate FIFO descriptor space, but only if necessary */
+-	bchan->fifo_virt = dma_alloc_wc(bdev->dev, BAM_DESC_FIFO_SIZE,
+-					&bchan->fifo_phys, GFP_KERNEL);
++	if (bdev->remote)
++		bam_alloc_remote_fifo(bchan);
++	else
++		bchan->fifo_virt = dma_alloc_wc(bdev->dev, BAM_DESC_FIFO_SIZE,
++						&bchan->fifo_phys, GFP_KERNEL);
+ 
+ 	if (!bchan->fifo_virt) {
+ 		dev_err(bdev->dev, "Failed to allocate desc fifo\n");
+@@ -588,9 +643,7 @@ static void bam_free_chan(struct dma_chan *chan)
+ 	bam_reset_channel(bchan);
+ 	spin_unlock_irqrestore(&bchan->vc.lock, flags);
+ 
+-	dma_free_wc(bdev->dev, BAM_DESC_FIFO_SIZE, bchan->fifo_virt,
+-		    bchan->fifo_phys);
+-	bchan->fifo_virt = NULL;
++	bam_free_fifo(bchan);
+ 
+ 	/* mask irq for pipe/channel */
+ 	val = readl_relaxed(bam_addr(bdev, 0, BAM_IRQ_SRCS_MSK_EE));
+@@ -1081,15 +1134,12 @@ static void bam_start_dma(struct bam_chan *bchan)
+ 		if (bchan->tail + async_desc->xfer_len > MAX_DESCRIPTORS) {
+ 			u32 partial = MAX_DESCRIPTORS - bchan->tail;
+ 
+-			memcpy(&fifo[bchan->tail], desc,
+-			       partial * sizeof(struct bam_desc_hw));
+-			memcpy(fifo, &desc[partial],
+-			       (async_desc->xfer_len - partial) *
+-				sizeof(struct bam_desc_hw));
++			bam_write_fifo(bchan, &fifo[bchan->tail], desc, partial);
++			bam_write_fifo(bchan, fifo, &desc[partial],
++				       async_desc->xfer_len - partial);
+ 		} else {
+-			memcpy(&fifo[bchan->tail], desc,
+-			       async_desc->xfer_len *
+-			       sizeof(struct bam_desc_hw));
++			bam_write_fifo(bchan, &fifo[bchan->tail], desc,
++				       async_desc->xfer_len);
+ 		}
+ 
+ 		bchan->tail += async_desc->xfer_len;
+@@ -1237,6 +1287,7 @@ static int bam_dma_probe(struct platform_device *pdev)
+ {
+ 	struct bam_device *bdev;
+ 	const struct of_device_id *match;
++	struct resource *remote;
+ 	int ret, i;
+ 
+ 	bdev = devm_kzalloc(&pdev->dev, sizeof(*bdev), GFP_KERNEL);
+@@ -1257,6 +1308,20 @@ static int bam_dma_probe(struct platform_device *pdev)
+ 	if (IS_ERR(bdev->regs))
+ 		return PTR_ERR(bdev->regs);
+ 
++	bdev->desc_fifo_size = BAM_DESC_FIFO_SIZE;
++	remote = platform_get_resource_byname(pdev, IORESOURCE_MEM,
++					      "bam_remote_mem");
++	if (remote) {
++		bdev->desc_fifo_size = BAM_REMOTE_FIFO_SIZE;
++		bdev->remote_slots = min_t(resource_size_t, BITS_PER_LONG,
++			resource_size(remote) / BAM_REMOTE_FIFO_SIZE);
++		bdev->remote_phys = remote->start;
++		bdev->remote = devm_ioremap(&pdev->dev, remote->start,
++					    resource_size(remote));
++		if (!bdev->remote)
++			return -ENOMEM;
++	}
++
+ 	bdev->irq = platform_get_irq(pdev, 0);
+ 	if (bdev->irq < 0)
+ 		return bdev->irq;
+@@ -1408,9 +1473,7 @@ static void bam_dma_remove(struct platform_device *pdev)
+ 		if (!bdev->channels[i].fifo_virt)
+ 			continue;
+ 
+-		dma_free_wc(bdev->dev, BAM_DESC_FIFO_SIZE,
+-			    bdev->channels[i].fifo_virt,
+-			    bdev->channels[i].fifo_phys);
++		bam_free_fifo(&bdev->channels[i]);
+ 	}
+ 
+ 	tasklet_kill(&bdev->task);
 diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
 index 3f50282..705bb03 100644
 --- a/drivers/slimbus/qcom-ngd-ctrl.c
