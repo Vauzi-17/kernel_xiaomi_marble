@@ -1,0 +1,41 @@
+name: Boot test
+
+# Boots finished 6.18 builds in QEMU, without rebuilding them. Put the run numbers in the matrix.
+on:
+  push:
+    branches: ['6.18']
+    paths:
+      - .github/workflows/boot-test.yml
+      - scripts/qemu_boot.sh
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  boot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ['52877471127', '52881952725']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install QEMU
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross cpio > /dev/null
+      - name: Download the build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${{ matrix.run }}/artifacts" --jq '.artifacts[].name' | grep -v logs)
+          gh run download ${{ matrix.run }} -R "$GITHUB_REPOSITORY" -n "$name" -D build
+      - name: Boot
+        run: bash scripts/qemu_boot.sh build/Image boot.log
+      - name: Show the log
+        if: always()
+        run: grep -aE "Linux version|KernelSU|susfs|Internal error|Kernel panic|CFI|pc :|lr :|Unable to handle|BUG|WARNING|QEMU_BOOT" boot.log | head -80; tail -5 boot.log
