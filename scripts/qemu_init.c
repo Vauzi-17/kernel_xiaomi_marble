@@ -46,23 +46,30 @@ static int put(const char *path, const char *text)
 	return rc;
 }
 
-// The module that takes the sleep apart, tried on the PCI host bridge. Step 2 has to refuse the sleep (EBUSY).
+// The module that takes the sleep apart. With "stop" the sleep has to end with EBUSY.
 static void sleep_test(void)
 {
+	static const struct { const char *stop, *phase, *only, *skip, *level; } steps[] = {
+		{ "1", "1", "", "zzz", "none" },
+		{ "1", "1", "zzz", "", "none" },
+		{ "0", "2", "zzz", "", "platform" },
+		{ "0", "2", "", "zzz", "platform" },
+	};
 	int fd = open("/modules/marble_sleep_test.ko", O_RDONLY | O_CLOEXEC);
-	char step[2] = "0";
 
 	if (fd < 0)
 		return;
-	int rc = syscall(SYS_finit_module, fd, "device=0000:00:00.0 pause_ms=50", 0) ? errno : 0;
+	int rc = syscall(SYS_finit_module, fd, "awake=1 pause_ms=20", 0) ? errno : 0;
 	close(fd);
 	say("TEST sleep module: %s\n", rc ? strerror(rc) : "ok");
-	for (int i = 1; !rc && i <= 5; i++) {
-		step[0] = '0' + i;
-		put("/sys/module/marble_sleep_test/parameters/step", step);
-		int level = put("/sys/power/pm_test", i == 1 ? "devices" : i == 2 ? "none" : "platform");
+	for (size_t i = 0; !rc && i < sizeof(steps) / sizeof(*steps); i++) {
+		put("/sys/module/marble_sleep_test/parameters/stop", steps[i].stop);
+		put("/sys/module/marble_sleep_test/parameters/phase", steps[i].phase);
+		put("/sys/module/marble_sleep_test/parameters/only", *steps[i].only ? steps[i].only : "\n");
+		put("/sys/module/marble_sleep_test/parameters/skip", *steps[i].skip ? steps[i].skip : "\n");
+		int level = put("/sys/power/pm_test", steps[i].level);
 		int slept = put("/sys/power/state", "freeze");
-		say("TEST sleep step %d: pm_test %s, sleep %s\n", i, strerror(level), strerror(slept));
+		say("TEST sleep step %zu: pm_test %s, sleep %s\n", i + 1, strerror(level), strerror(slept));
 	}
 }
 
