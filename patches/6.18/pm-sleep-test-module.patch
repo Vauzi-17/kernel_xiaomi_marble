@@ -11,10 +11,10 @@ index 3e84020..7d14530 100644
 +obj-m				+= marble_sleep_test.o
 diff --git a/kernel/power/marble_sleep_test.c b/kernel/power/marble_sleep_test.c
 new file mode 100644
-index 0000000..4659ad9
+index 0000000..7f57a7d
 --- /dev/null
 +++ b/kernel/power/marble_sleep_test.c
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,123 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * marble_sleep_test: find the step of the system sleep that kills the phone.
@@ -22,28 +22,31 @@ index 0000000..4659ad9
 + * Loaded by hand for one test, never at boot. It takes the place of dpm_run_callback(), which runs
 + * every power callback of every device.
 + *
-+ * step=1 run the late and noirq callbacks of "device" right after its normal suspend callback, while
-+ *        the storage is kept awake, so that an error message can still be saved (pm_test: devices). The
-+ *        pause before each one lets the log reach the storage; all four stay below the 25 s of the
-+ *        suspend watchdog.
-+ * step=2 end the sleep before the interrupts are switched off
-+ * step=3 switch the interrupts off, but run no noirq callback at all
-+ * step=4 run all noirq callbacks except those of "device"
-+ * step=5 run only the noirq callbacks of "device"
++ * awake=1    leave the storage and its SMMU alone, so that the log can still be saved
++ * stop=1     end the sleep after the late callbacks, before the interrupts are switched off
++ * pause_ms=N wait before each late and early callback, so that its name reaches the storage first
++ * phase=N    which callbacks "only" and "skip" are about: 1 late and early, 2 noirq
++ * only=A,B   run just the callbacks of devices with one of these in their name
++ * skip=A,B   run all but those
 + */
 +#include <linux/delay.h>
 +#include <linux/device.h>
 +#include <linux/kprobes.h>
 +#include <linux/module.h>
-+#include <linux/pm_runtime.h>
 +#include <linux/string.h>
 +
-+static int step;
-+module_param(step, int, 0644);
-+static char *device = "0000:01:00.0";
-+module_param(device, charp, 0444);
-+static unsigned int pause_ms = 4000;
++static bool awake;
++module_param(awake, bool, 0644);
++static bool stop;
++module_param(stop, bool, 0644);
++static unsigned int pause_ms;
 +module_param(pause_ms, uint, 0644);
++static int phase = 1;
++module_param(phase, int, 0644);
++static char only[128];
++module_param_string(only, only, sizeof(only), 0644);
++static char skip[128];
++module_param_string(skip, skip, sizeof(skip), 0644);
 +
 +/* The storage and what it needs. Everything else it uses stays on as long as it holds its votes. */
 +static const char * const storage[] = { "1d84000.ufshc", "1d80000.ufsphy_mem", "15000000.apps-smmu" };
@@ -59,55 +62,37 @@ index 0000000..4659ad9
 +	return false;
 +}
 +
-+static int one(struct device *dev, const char *name, int (*cb)(struct device *))
++/* Is one of the names in the comma separated list part of the device name? */
++static bool listed(struct device *dev, const char *list)
 +{
-+	int ret;
++	char copy[128], *rest = copy, *name;
 +
-+	pr_info("marble_sleep_test: %s %s starts\n", dev_name(dev), name);
-+	msleep(pause_ms);
-+	ret = cb ? cb(dev) : 0;
-+	pr_info("marble_sleep_test: %s %s returned %d\n", dev_name(dev), name, ret);
-+	return ret;
-+}
-+
-+static int early_steps(struct device *dev)
-+{
-+	const struct dev_pm_ops *pm = dev->bus ? dev->bus->pm : NULL;
-+	int ret;
-+
-+	if (!pm)
-+		return 0;
-+	__pm_runtime_disable(dev, false);
-+	ret = one(dev, "suspend_late", pm->suspend_late);
-+	if (!ret) {
-+		ret = one(dev, "suspend_noirq", pm->suspend_noirq);
-+		if (!ret)
-+			ret = one(dev, "resume_noirq", pm->resume_noirq);
-+		one(dev, "resume_early", pm->resume_early);
-+	}
-+	pm_runtime_enable(dev);
-+	return ret;
++	strscpy(copy, list, sizeof(copy));
++	while ((name = strsep(&rest, ",\n")))
++		if (*name && strstr(dev_name(dev), name))
++			return true;
++	return false;
 +}
 +
 +static int run_callback(int (*cb)(struct device *), struct device *dev, pm_message_t state,
 +			const char *info)
 +{
++	bool late = info && (!strncmp(info, "late ", 5) || !strncmp(info, "early ", 6));
 +	bool noirq = info && !strncmp(info, "noirq ", 6);
-+	bool late = info && !strncmp(info, "late ", 5);
-+	bool ours = !strcmp(dev_name(dev), device);
 +	int ret;
 +
-+	if (!cb)
++	if (!cb || (awake && is_storage(dev)))
 +		return 0;
-+	if (step == 1 && is_storage(dev))
-+		return 0;
-+	if (noirq && (step == 3 || (step == 4 && ours) || (step == 5 && !ours)))
-+		return 0;
++	if ((phase == 1 && late) || (phase == 2 && noirq))
++		if ((*only && *only != '\n' && !listed(dev, only)) || listed(dev, skip))
++			return 0;
++	if (late && pause_ms) {
++		pr_info("marble_sleep_test: %s %pS starts\n", dev_name(dev), cb);
++		msleep(pause_ms);
++	}
 +	ret = cb(dev);
-+	if (ret)
++	if (ret || (late && pause_ms))
 +		pr_info("marble_sleep_test: %s %pS returned %d\n", dev_name(dev), cb, ret);
-+	else if (step == 1 && ours && !late && !noirq && state.event == PM_EVENT_SUSPEND)
-+		early_steps(dev);
 +	return ret;
 +}
 +
@@ -117,12 +102,18 @@ index 0000000..4659ad9
 +	return 1;
 +}
 +
++static int end_here(pm_message_t state)
++{
++	pr_info("marble_sleep_test: the late callbacks are done\n");
++	msleep(pause_ms);
++	return -EBUSY;
++}
++
 +static int refuse_noirq(struct kprobe *p, struct pt_regs *regs)
 +{
-+	if (step != 2)
++	if (!stop)
 +		return 0;
-+	regs_set_return_value(regs, -EBUSY);
-+	instruction_pointer_set(regs, procedure_link_pointer(regs));
++	instruction_pointer_set(regs, (unsigned long)end_here);
 +	return 1;
 +}
 +
@@ -134,7 +125,7 @@ index 0000000..4659ad9
 +{
 +	int ret = register_kprobes(probes, ARRAY_SIZE(probes));
 +
-+	pr_info("marble_sleep_test: step %d, device %s, ready %d\n", step, device, ret);
++	pr_info("marble_sleep_test: ready %d\n", ret);
 +	return ret;
 +}
 +
