@@ -1,0 +1,29 @@
+Since 6.13 a videobuf2 queue needs a lock or its own wait functions. The queues of the video driver had
+neither, so no hardware decoder or encoder could be opened.
+
+diff --git a/qcom/opensource/video-driver/driver/platform/common/src/msm_vidc_platform.c b/qcom/opensource/video-driver/driver/platform/common/src/msm_vidc_platform.c
+index c5cfada..a7c5a6e 100644
+--- a/qcom/opensource/video-driver/driver/platform/common/src/msm_vidc_platform.c
++++ b/qcom/opensource/video-driver/driver/platform/common/src/msm_vidc_platform.c
+@@ -195,7 +195,21 @@ static struct v4l2_ctrl_ops msm_v4l2_ctrl_ops = {
+ 	.s_ctrl                         = msm_v4l2_op_s_ctrl,
+ };
+ 
++/*
++ * Buffers are only taken out without waiting, so there is no lock to drop. A
++ * queue without a lock has to say so, or vb2_queue_init() refuses it.
++ */
++static void msm_vidc_wait_prepare(struct vb2_queue *q)
++{
++}
++
++static void msm_vidc_wait_finish(struct vb2_queue *q)
++{
++}
++
+ static struct vb2_ops msm_vb2_ops = {
++	.wait_prepare                   = msm_vidc_wait_prepare,
++	.wait_finish                    = msm_vidc_wait_finish,
+ 	.queue_setup                    = msm_vidc_queue_setup,
+ 	.start_streaming                = msm_vidc_start_streaming,
+ 	.buf_queue                      = msm_vidc_buf_queue,
