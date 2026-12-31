@@ -26,17 +26,17 @@ root = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser()
 for name in ("artifacts", "rom_etc", "dsp", "out"):
     p.add_argument(name, type=Path)
-p.add_argument("--data", choices=("ram", "real", "session"), required=True)
+p.add_argument("--data", choices=("ram", "real", "session", "keep"), required=True)
 p.add_argument("--kernel", choices=("6.6", "6.18"), default="6.6")
 p.add_argument("--adb-key", type=Path, help="public key to trust, only for /data in RAM")
-p.add_argument("--boot-hal", type=Path, help="the ROM's boot control service, for a session")
+p.add_argument("--boot-hal", type=Path, help="the ROM's boot control service, for session and keep")
 p.add_argument("--modem-ram", type=Path, help="the ROM's vendor.qti.rmt_storage.rc: the modem can be started by hand in a session")
 p.add_argument("--extra", type=Path, help="bin/ and etc/ files that replace the ROM's for one experiment")
 args = p.parse_args()
-if (args.data == "session") != bool(args.boot_hal):
-    raise SystemExit("--boot-hal belongs to --data session")
-if args.modem_ram and args.data != "session":
-    raise SystemExit("--modem-ram is only for a session")
+if (args.data in ("session", "keep")) != bool(args.boot_hal):
+    raise SystemExit("--boot-hal belongs to --data session and keep")
+if args.modem_ram and args.data not in ("session", "keep"):
+    raise SystemExit("--modem-ram is only for session and keep")
 sys.argv = ["vboot_tool.py"]
 vboot = runpy.run_path(str(root / "scripts/vboot_tool.py"), run_name="library")
 
@@ -113,6 +113,26 @@ def session(line):
     return " ".join(field[:3] + [",".join(options), ",".join(flags)])
 
 
+def keep(line):
+    """The ROM's own mounts for a session that stays, without what marble_guard=keep refuses."""
+    field = line.split()
+    if len(field) != 5 or line[0] == "#":
+        return line
+    options, flags = field[3].split(","), field[4].split(",")
+    if field[1] == "/data":
+        # Discards cannot be undone. Checkpoints of vold would need the partition table.
+        options[options.index("discard")] = "nodiscard"
+        flags.remove("checkpoint=fs")
+    elif field[1] == "/metadata":
+        options.remove("discard")
+    elif field[1] == "/mnt/vendor/qmcs":
+        options[:0] = ["ro", "noload"] if field[2] == "ext4" else ["ro"]
+        flags.remove("check")
+    else:
+        return line
+    return " ".join(field[:3] + [",".join(options), ",".join(flags)])
+
+
 def fstab(body):
     lines = []
     # The 5.10 device tree names the vbmeta partitions for init. The 6.6 one does not.
@@ -120,6 +140,8 @@ def fstab(body):
     for line in body.split("\n"):
         if args.data == "session":
             line = session(line)
+        elif args.data == "keep":
+            line = keep(line)
         mount = (line.split() + ["", ""])[1] if line and line[0] != "#" else ""
         if mount == "/vendor_dlkm":
             lines.append(f"{MODULES} /vendor_dlkm ext4 ro,barrier=1 wait,first_stage_mount")
@@ -148,6 +170,10 @@ def fstab(body):
     if args.data == "session" and (result.count("checkpoint=disable:100%"), result.count("checkpoint=fs"),
                                    len(re.findall(r"^\S+/(?:persist|qmcs) \S+ \S+ ro,", result, re.M))) != (1, 0, 2):
         raise SystemExit("the session would leave something behind")
+    data_line = (re.findall(r"^\S+ /data f2fs (\S+ \S+)$", result, re.M) + [""])[0]
+    if args.data == "keep" and (not re.search(r"\bnodiscard\b", data_line) or "checkpoint=" in data_line or
+                                not re.search(r"^\S+/qmcs \S+ \S+ ro,", result, re.M) and "/qmcs" in result):
+        raise SystemExit("unexpected mounts for keep")
     return result
 
 
@@ -161,7 +187,7 @@ args.out.mkdir(exist_ok=True, parents=True)
 # The PD mapper is part of the kernel in 6.6.
 target = text("init/hw/init.target.rc")
 unused = ["pd_mapper"]
-if args.data == "session":
+if args.data == "session" or args.modem_ram:
     # The peripheral manager starts the modem, which then saves its settings through rmt_storage.
     if args.modem_ram:
         # Nothing starts by itself. A script first points the modem's partitions to copies in RAM.
@@ -175,9 +201,10 @@ if args.data == "session":
         unused += ["per_mgr", "per_proxy"]
         rmt = "# not used: the modem stays off\n"
     add(vendor + "etc/init/vendor.qti.rmt_storage.rc", rmt.encode(), config)
+if args.boot_hal:
     # At the end of the boot vold has this slot marked as successful, which is a write to the
     # partition table. The write guard refuses it, and Android then restarts the phone with
-    # "Checkpoint commit failed". So markBootSuccessful() only answers yes in a session.
+    # "Checkpoint commit failed". So markBootSuccessful() only answers yes here.
     # mov x19, x8; bl mark_boot_successful -> mov w0, wzr; cbz w0
     old = bytes.fromhex("f30308aab8f4ff97c0000034a1fffff0")
     hal = args.boot_hal.read_bytes()
