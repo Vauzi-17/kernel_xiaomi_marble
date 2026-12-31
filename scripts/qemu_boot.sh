@@ -15,6 +15,7 @@ grep -v '^#' "$here/../boot-6.18/modules.load.vendor_boot" | tr -d '\r' | sed '/
 while read -r m; do
   cp "$(find "$work/modules" -name "$m" -print -quit)" "$work/root/modules/"
 done < "$work/root/modules/order"
+if [ -e "$build/marble_sleep_test.ko" ]; then cp "$build/marble_sleep_test.ko" "$work/root/modules/"; fi
 (cd "$work/root" && find . | cpio -o -H newc --quiet > ../initrd.cpio)
 timeout 170 qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a710 -smp 4 -m 3072 -nographic -nic none -no-reboot \
   -kernel "$build/Image" -initrd "$work/initrd.cpio" \

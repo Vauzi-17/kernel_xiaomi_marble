@@ -35,6 +35,37 @@ static void load_policy(void)
 	say("TEST policy %zd of %zd bytes, errno %d\n", done, size, done == size ? 0 : errno);
 }
 
+static int put(const char *path, const char *text)
+{
+	int fd = open(path, O_WRONLY), rc = 0;
+
+	if (fd < 0 || write(fd, text, strlen(text)) < 0)
+		rc = errno;
+	if (fd >= 0)
+		close(fd);
+	return rc;
+}
+
+// The module that takes the sleep apart, tried on the PCI host bridge. Step 2 has to refuse the sleep (EBUSY).
+static void sleep_test(void)
+{
+	int fd = open("/modules/marble_sleep_test.ko", O_RDONLY | O_CLOEXEC);
+	char step[2] = "0";
+
+	if (fd < 0)
+		return;
+	int rc = syscall(SYS_finit_module, fd, "device=0000:00:00.0 pause_ms=50", 0) ? errno : 0;
+	close(fd);
+	say("TEST sleep module: %s\n", rc ? strerror(rc) : "ok");
+	for (int i = 1; !rc && i <= 5; i++) {
+		step[0] = '0' + i;
+		put("/sys/module/marble_sleep_test/parameters/step", step);
+		int level = put("/sys/power/pm_test", i == 1 ? "devices" : i == 2 ? "none" : "platform");
+		int slept = put("/sys/power/state", "freeze");
+		say("TEST sleep step %d: pm_test %s, sleep %s\n", i, strerror(level), strerror(slept));
+	}
+}
+
 int main(int argc, char **argv)
 {
 	char name[256];
@@ -75,6 +106,7 @@ int main(int argc, char **argv)
 		}
 		say("TEST modules %d, refused %d\n", count, bad);
 		sleep(4);
+		sleep_test();
 		say("TEST finished\n");
 	}
 	sleep(1);
