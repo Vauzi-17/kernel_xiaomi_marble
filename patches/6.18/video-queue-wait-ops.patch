@@ -1,5 +1,7 @@
-Since 6.13 a videobuf2 queue needs a lock or its own wait functions. The queues of the video driver had
-neither, so no hardware decoder or encoder could be opened.
+6.18 refused to open the video driver in two places, so there was no hardware decoder or encoder:
+a videobuf2 queue needs a lock or its own wait functions since 6.13, and v4l2_open() wants the mark of a
+v4l2_fh, which the driver has but took away. Android asks for the list of codecs while System UI starts. With
+the second refusal alone that took minutes, without lock screen and wallpaper.
 
 diff --git a/qcom/opensource/video-driver/driver/platform/common/src/msm_vidc_platform.c b/qcom/opensource/video-driver/driver/platform/common/src/msm_vidc_platform.c
 index c5cfada..a7c5a6e 100644
@@ -27,3 +29,15 @@ index c5cfada..a7c5a6e 100644
  	.queue_setup                    = msm_vidc_queue_setup,
  	.start_streaming                = msm_vidc_start_streaming,
  	.buf_queue                      = msm_vidc_buf_queue,
+diff --git a/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_v4l2.c b/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_v4l2.c
+index 8df6ee7..8464d85 100644
+--- a/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_v4l2.c
++++ b/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_v4l2.c
+@@ -45,7 +45,6 @@ int msm_v4l2_open(struct file *filp)
+ 		trace_msm_v4l2_vidc_open("END", NULL);
+ 		return -ENOMEM;
+ 	}
+-	clear_bit(V4L2_FL_USES_V4L2_FH, &vdev->flags);
+ 	filp->private_data = &(inst->event_handler);
+ 	trace_msm_v4l2_vidc_open("END", inst);
+ 	return 0;
