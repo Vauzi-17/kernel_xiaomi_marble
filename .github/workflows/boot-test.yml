@@ -1,6 +1,6 @@
 name: Boot test
 
-# Boots finished 6.18 builds in QEMU, without rebuilding them. Put the run numbers in the matrix.
+# Boots finished 6.18 builds in QEMU, without rebuilding them. Put the run numbers in RUNS, a good build first.
 on:
   push:
     branches: ['6.18']
@@ -17,27 +17,37 @@ permissions:
 jobs:
   boot:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        run: ['52877471127', '52881952725']
+    timeout-minutes: 20
+    env:
+      RUNS: 52877471127 52881952725
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The Azure mirror sometimes drops to ~100 KB/s, so give up on it early.
       - name: Install QEMU
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross cpio secilc zstd > /dev/null
-      - name: Download the build
-        env:
-          GH_TOKEN: ${{ github.token }}
+          install() {
+            sudo timeout "$1" apt-get update -qq &&
+              sudo timeout "$1" apt-get install -y -qq --no-install-recommends qemu-system-arm \
+                gcc-aarch64-linux-gnu libc6-dev-arm64-cross cpio secilc zstd > /dev/null
+          }
+          if ! install 60; then
+            sudo sed -i 's#azure\.archive\.ubuntu\.com#archive.ubuntu.com#g' $(sudo grep -rl 'azure\.archive\.ubuntu\.com' /etc/apt)
+            sudo dpkg --configure -a
+            install 400
+          fi
+      - name: Download and boot
         run: |
-          name=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${{ matrix.run }}/artifacts" --jq '.artifacts[].name' | grep -v logs)
-          gh run download ${{ matrix.run }} -R "$GITHUB_REPOSITORY" -n "$name" -D build
-      - name: Boot
-        run: bash scripts/qemu_boot.sh build boot.log
-      - name: Show the log
+          bad=0
+          for run in $RUNS; do
+            name=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[].name' | grep -v logs)
+            gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$name" -D "build-$run"
+            echo "=== $run"
+            bash scripts/qemu_boot.sh "build-$run" "boot-$run.log" || bad=1
+          done
+          exit $bad
+      - name: Show the logs
         if: always()
-        run: cat boot.log
+        run: for run in $RUNS; do sed "s/^/$run /" "boot-$run.log"; done
