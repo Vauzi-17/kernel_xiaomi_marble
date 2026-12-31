@@ -95,8 +95,8 @@ case "${1:?step}" in
     (cd "$ksu" && git apply --verbose "$root/patches/6.18/ksu-safe-mode-switch.patch")
     ln -s ../KernelSU-Next/kernel "$tree/common/drivers/kernelsu"
     echo 'obj-$(CONFIG_KSU) += kernelsu/' >> "$tree/common/drivers/Makefile"
-    sed -i '$ i source "drivers/kernelsu/Kconfig"' "$tree/common/drivers/Kconfig"
-    test "$(tail -n 1 "$tree/common/drivers/Kconfig")" = endmenu
+    sed -i 's|^endmenu$|source "drivers/kernelsu/Kconfig"\n\n&|' "$tree/common/drivers/Kconfig"
+    test "$(grep -c '^source "drivers/kernelsu/Kconfig"$' "$tree/common/drivers/Kconfig")" = 1
     # SUSFS hides the root from apps.
     git init -q "$RUNNER_TEMP/susfs"
     git -C "$RUNNER_TEMP/susfs" fetch -q --depth=1 --no-tags "$SUSFS_REPO" "$SUSFS_COMMIT"
