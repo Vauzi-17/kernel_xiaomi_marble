@@ -30,10 +30,13 @@ p.add_argument("--data", choices=("ram", "real", "session"), required=True)
 p.add_argument("--kernel", choices=("6.6", "6.18"), default="6.6")
 p.add_argument("--adb-key", type=Path, help="public key to trust, only for /data in RAM")
 p.add_argument("--boot-hal", type=Path, help="the ROM's boot control service, for a session")
+p.add_argument("--modem-ram", type=Path, help="the ROM's vendor.qti.rmt_storage.rc: the modem can be started by hand in a session")
 p.add_argument("--extra", type=Path, help="bin/ and etc/ files that replace the ROM's for one experiment")
 args = p.parse_args()
 if (args.data == "session") != bool(args.boot_hal):
     raise SystemExit("--boot-hal belongs to --data session")
+if args.modem_ram and args.data != "session":
+    raise SystemExit("--modem-ram is only for a session")
 sys.argv = ["vboot_tool.py"]
 vboot = runpy.run_path(str(root / "scripts/vboot_tool.py"), run_name="library")
 
@@ -160,8 +163,18 @@ target = text("init/hw/init.target.rc")
 unused = ["pd_mapper"]
 if args.data == "session":
     # The peripheral manager starts the modem, which then saves its settings through rmt_storage.
-    unused += ["per_mgr", "per_proxy"]
-    add(vendor + "etc/init/vendor.qti.rmt_storage.rc", b"# not used: the modem stays off\n", config)
+    if args.modem_ram:
+        # Nothing starts by itself. A script first points the modem's partitions to copies in RAM.
+        target = once(target, "service vendor.per_mgr /vendor/bin/pm-service\n",
+                      "service vendor.per_mgr /vendor/bin/pm-service\n    disabled\n")
+        rmt, count = re.subn(r"(?m)^(service vendor\.rmt_storage .*\n)", r"\1    disabled\n",
+                             args.modem_ram.read_text(encoding="utf-8").replace("\r", ""))
+        if count != 1 or re.search(r"(?m)^\s+start vendor\.rmt_storage", rmt):
+            raise SystemExit("unexpected vendor.qti.rmt_storage.rc")
+    else:
+        unused += ["per_mgr", "per_proxy"]
+        rmt = "# not used: the modem stays off\n"
+    add(vendor + "etc/init/vendor.qti.rmt_storage.rc", rmt.encode(), config)
     # At the end of the boot vold has this slot marked as successful, which is a write to the
     # partition table. The write guard refuses it, and Android then restarts the phone with
     # "Checkpoint commit failed". So markBootSuccessful() only answers yes in a session.
@@ -209,6 +222,8 @@ labels = "".join(f"{n} u:object_r:{t}:s0\n" for n, _, t in nodes)
 if args.data == "ram":
     labels += "/dev/block/ram0 u:object_r:userdata_block_device:s0\n"
 labels += "/dev/block/ram1 u:object_r:misc_block_device:s0\n"
+if args.modem_ram:
+    labels += "/dev/block/ram[2-5] u:object_r:vendor_modem_efs_partition_device:s0\n"
 add(vendor + "etc/selinux/vendor_file_contexts",
     (text("selinux/vendor_file_contexts").rstrip("\n") + "\n" + labels).encode(), config)
 for name in ("vendor.qti.adsprpc-guestos-service.rc", "vendor.qti.cdsprpc-service.rc"):
