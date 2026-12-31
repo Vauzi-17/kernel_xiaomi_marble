@@ -72,16 +72,16 @@ case "${1:?step}" in
       sleep 30
     done
     # The same fixes as on 6.6. The reference tree hashes are checked above, before these.
-    for p in drivers/kgsl-gen7-ahb-cntl drivers/sde-scaler-v2-old-hal; do
+    for p in drivers/kgsl-gen7-ahb-cntl drivers/kgsl-lazy-memory drivers/sde-scaler-v2-old-hal; do
       (cd "$tree/modules" && git apply --verbose "$root/patches/$p.patch")
     done
-    for p in display-retry-stuck-reset display-close-boot-splash kgsl-start-worker-threads; do
+    for p in display-keep-nomap-splash display-retry-stuck-reset display-close-boot-splash kgsl-start-worker-threads video-queue-wait-ops; do
       (cd "$tree/modules" && git apply --verbose "$root/patches/6.18/$p.patch")
     done
     for p in devicetree/gpu-levels-ddr-boost devicetree/panel-size-mm; do
       (cd "$tree/devicetrees" && git apply --verbose "$root/patches/$p.patch")
     done
-    for p in ufs-keep-gdsc-on ufs-samsung-signal ufs-no-clock-scaling ufs-clock-request ufs-scaling-steps ufs-unipro-clock mtdoops-16mib smmu-flush-after-unmap marble-guard marble-guard-log marble-guard-keep fscrypt-old-provisioning-key overlay-caller-creds adc-charger-scales adc-tm5-drop-val-int-check adc7-wait-for-eoc scm-64bit-dma qrtr-more-lookups qrtr-vendor-group cpufreq-walt-is-schedutil rpmh-fast-path-busy socinfo-vendor-files reboot-to-fastboot boot-trace-with-ksu; do
+    for p in ufs-keep-gdsc-on ufs-samsung-signal ufs-no-clock-scaling ufs-clock-request ufs-scaling-steps ufs-unipro-clock mtdoops-16mib smmu-flush-after-unmap marble-guard marble-guard-log marble-guard-keep fscrypt-old-provisioning-key overlay-caller-creds adc-charger-scales adc-tm5-drop-val-int-check adc7-wait-for-eoc scm-64bit-dma qrtr-more-lookups qrtr-vendor-group cpufreq-walt-is-schedutil rpmh-fast-path-busy socinfo-vendor-files reboot-to-fastboot slimbus-remote-memory; do
       (cd "$tree/common" && git apply --verbose "$root/patches/6.18/$p.patch")
     done
     # KernelSU-Next, built in. Its Kbuild derives the version from the history and the branch name,
