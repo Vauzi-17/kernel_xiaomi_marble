@@ -1,0 +1,32 @@
+diff --git a/kernel/runtime/ksud_integration.c b/kernel/runtime/ksud_integration.c
+index 37de5457..8efbf615 100644
+--- a/kernel/runtime/ksud_integration.c
++++ b/kernel/runtime/ksud_integration.c
+@@ -32,6 +32,7 @@
+ #include "preinit/preinit.h"
+ 
+ #include "linux/jump_label.h"
++#include <linux/moduleparam.h>
+ 
+ #ifdef CONFIG_KSU_SUSFS
+ DEFINE_STATIC_KEY_TRUE(ksu_is_init_rc_hook_enabled);
+@@ -602,6 +603,10 @@ int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *v
+     return 0;
+ }
+ 
++/* marble_ksu_safe=1 on the command line starts without any module, no key has to be held. */
++static bool marble_ksu_safe;
++core_param(marble_ksu_safe, marble_ksu_safe, bool, 0444);
++
+ bool ksu_is_safe_mode()
+ {
+     static bool safe_mode = false;
+@@ -625,7 +630,7 @@ bool ksu_is_safe_mode()
+ #endif
+ 
+     pr_info("volumedown_pressed_count: %d\n", volumedown_pressed_count);
+-    if (is_volumedown_enough(volumedown_pressed_count)) {
++    if (marble_ksu_safe || is_volumedown_enough(volumedown_pressed_count)) {
+         // pressed over 3 times
+         pr_info("KEY_VOLUMEDOWN pressed max times, safe mode detected!\n");
+         safe_mode = true;

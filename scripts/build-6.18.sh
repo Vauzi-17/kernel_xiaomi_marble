@@ -84,6 +84,28 @@ case "${1:?step}" in
     for p in ufs-keep-gdsc-on ufs-samsung-signal ufs-no-clock-scaling ufs-clock-request ufs-scaling-steps ufs-unipro-clock mtdoops-16mib smmu-flush-after-unmap marble-guard marble-guard-log fscrypt-old-provisioning-key overlay-caller-creds adc-charger-scales adc-tm5-drop-val-int-check adc7-wait-for-eoc scm-64bit-dma qrtr-more-lookups qrtr-vendor-group cpufreq-walt-is-schedutil rpmh-fast-path-busy socinfo-vendor-files reboot-to-fastboot; do
       (cd "$tree/common" && git apply --verbose "$root/patches/6.18/$p.patch")
     done
+    # KernelSU-Next, built in. Its Kbuild derives the version from the history and the branch name,
+    # so this cannot be a shallow fetch.
+    ksu="$tree/common/KernelSU-Next"
+    git clone -q --filter=blob:none --no-checkout "$KSU_REPO" "$ksu"
+    git -C "$ksu" cat-file -e "$KSU_COMMIT" 2>/dev/null || git -C "$ksu" fetch -q origin "$KSU_COMMIT"
+    git -C "$ksu" checkout -q -B dev-susfs "$KSU_COMMIT"
+    base=$(git -C "$ksu" merge-base HEAD refs/remotes/origin/dev)
+    test $((30000 + $(git -C "$ksu" rev-list --count "$base"))) = "$KSU_VERSION"
+    (cd "$ksu" && git apply --verbose "$root/patches/6.18/ksu-safe-mode-switch.patch")
+    ln -s ../KernelSU-Next/kernel "$tree/common/drivers/kernelsu"
+    echo 'obj-$(CONFIG_KSU) += kernelsu/' >> "$tree/common/drivers/Makefile"
+    sed -i '$ i source "drivers/kernelsu/Kconfig"' "$tree/common/drivers/Kconfig"
+    test "$(tail -n 1 "$tree/common/drivers/Kconfig")" = endmenu
+    # SUSFS hides the root from apps.
+    git init -q "$RUNNER_TEMP/susfs"
+    git -C "$RUNNER_TEMP/susfs" fetch -q --depth=1 --no-tags "$SUSFS_REPO" "$SUSFS_COMMIT"
+    git -C "$RUNNER_TEMP/susfs" checkout -q --detach FETCH_HEAD
+    test "$(git -C "$RUNNER_TEMP/susfs" rev-parse HEAD)" = "$SUSFS_COMMIT"
+    cp "$RUNNER_TEMP/susfs/kernel_patches/fs/susfs.c" "$tree/common/fs/"
+    cp "$RUNNER_TEMP/susfs/kernel_patches/include/linux/"susfs{,_def}.h "$tree/common/include/linux/"
+    (cd "$tree/common" && git apply --verbose "$RUNNER_TEMP/susfs/kernel_patches/50_add_susfs_in_gki-android17-6.18.patch")
+    grep -qx "#define SUSFS_VERSION \"$SUSFS_VERSION\"" "$tree/common/include/linux/susfs.h"
     clang -Wall -Wextra -Werror -I"$tree/common/block" "$root/scripts/guard_test.c" -o "$RUNNER_TEMP/guard_test"
     "$RUNNER_TEMP/guard_test" < /dev/null
     ! grep -q 'caps |= UFSHCD_CAP_AGGR_POWER_COLLAPSE' "$tree/common/drivers/ufs/host/ufs-qcom.c" || exit 1
@@ -130,6 +152,10 @@ case "${1:?step}" in
     cp "$out/arch/arm64/boot/Image" "$out/.config" "$out/System.map" "$dist/"
     cp "$out"/arch/arm64/boot/dts/marble/*.dtb* "$dist/"
     cp "$out/certs/signing_key.x509" "$dist/"
+    # Hidden from /proc/kallsyms, so only the ELF map can prove them.
+    for name in ksu_handle_setresuid ksu_handle_sys_reboot susfs_init; do
+      grep -qE " $name(\.llvm\.[0-9]+)?\$" "$dist/System.map" || { echo "missing root symbol: $name"; exit 1; }
+    done
     python3 -I "$root/scripts/check_618.py" modules "$tree" "$dist" | tee "$dist/report.txt"
     ;;
   *) echo "unknown step: $1" >&2; exit 2 ;;
