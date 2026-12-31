@@ -1,5 +1,6 @@
-// First program of the boot test. Loads a policy, starts itself the way Android starts its second stage
-// (that is when KernelSU changes the policy), then loads the early modules in their order.
+// First program of the boot test. Goes through the three steps of Android's init: KernelSU runs its own small
+// program before the second step (selinux_setup) and changes the policy at the third (second_stage).
+// Then it loads the early modules in their order.
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -43,13 +44,17 @@ int main(int argc, char **argv)
 	mkdir("/dev", 0755);
 	mknod("/dev/ttyAMA0", S_IFCHR | 0600, makedev(204, 64));
 	out = open("/dev/ttyAMA0", O_RDWR | O_NOCTTY);
-	if (argc < 2 || strcmp(argv[1], "second_stage")) {
+	if (argc < 2) {
 		say("\nTEST first stage\n");
 		mkdir("/proc", 0755);
 		mkdir("/sys", 0755);
 		mount("proc", "/proc", "proc", 0, "");
 		mount("sysfs", "/sys", "sysfs", 0, "");
 		mount("selinuxfs", "/sys/fs/selinux", "selinuxfs", 0, "");
+		execl("/system/bin/init", "/system/bin/init", "selinux_setup", NULL);
+		say("TEST selinux_setup did not start, errno %d\n", errno);
+	} else if (!strcmp(argv[1], "selinux_setup")) {
+		say("TEST selinux_setup\n");
 		load_policy();
 		execl("/system/bin/init", "/system/bin/init", "second_stage", NULL);
 		say("TEST second stage did not start, errno %d\n", errno);
