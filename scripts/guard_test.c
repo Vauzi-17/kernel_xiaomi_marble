@@ -15,9 +15,9 @@ int main(void)
 		0x04, 0x0a, 0x15, 0x24, 0x2a, 0x2e, 0x2f, 0x3b, 0x3f, 0x41, 0x42, 0x48, 0x4c, 0x55, 0x5f,
 		0x7f, 0x85, 0x89, 0x8a, 0x8b, 0x8e, 0x93, 0x94, 0x9a, 0x9c, 0xa1, 0xa4, 0xaa, 0xac, 0xae, 0xb5 };
 	enum marble_guard_mode ro = MARBLE_GUARD_RO, data = MARBLE_GUARD_DATA, trial = MARBLE_GUARD_TRIAL,
-		android = MARBLE_GUARD_ANDROID, keep = MARBLE_GUARD_KEEP;
+		android = MARBLE_GUARD_ANDROID, keep = MARBLE_GUARD_KEEP, use = MARBLE_GUARD_USE;
 	unsigned int i, f, o, allowed = 0, names = 0, open_ro = 0, open_data = 0, open_trial = 0,
-		open_android = 0, open_keep = 0;
+		open_android = 0, open_keep = 0, open_use = 0;
 	char name[80];
 
 	for (i = 0; i < sizeof(writes); i++)
@@ -59,11 +59,17 @@ int main(void)
 	/* What must stay closed even then: the lock of the phone, the keys and everything that starts it. */
 	CHECK(!marble_guard_partition_ok(keep, "frp") && !marble_guard_partition_ok(keep, "keystore"));
 	CHECK(!marble_guard_partition_ok(keep, "misc") && !marble_guard_partition_ok(keep, "super"));
+	CHECK(marble_guard_parse("use") == use && marble_guard_parse("use ") == ro && marble_guard_parse("us") == ro);
+	CHECK(!strcmp(marble_guard_mode_name(use), "use") && !marble_guard_partition_ok(use, NULL));
+	CHECK(!marble_guard_partition_ok(use, "frp") && !marble_guard_partition_ok(use, "keystore"));
+	CHECK(!marble_guard_partition_ok(use, "boot_b") && !marble_guard_partition_ok(use, "recovery_b"));
+	CHECK(!marble_guard_partition_ok(use, "vbmeta_a") && !marble_guard_partition_ok(use, "super"));
 	/* REQ_OP_WRITE is 1. Discard 3, secure erase 5, append 7, write zeroes 9 and the zone operations. */
 	for (i = allowed = 0; i < 256; i++) {
 		allowed += marble_guard_op_ok(android, i);
 		CHECK(marble_guard_op_ok(keep, i) == marble_guard_op_ok(android, i));
-		CHECK(marble_guard_op_ok(data, i) && marble_guard_op_ok(trial, i));
+		CHECK(marble_guard_op_ok(data, i) && marble_guard_op_ok(trial, i) &&
+		      marble_guard_op_ok(use, i));
 	}
 	CHECK(allowed == 1 && marble_guard_op_ok(android, 1));
 	while (scanf("%79s", name) == 1) {
@@ -79,14 +85,20 @@ int main(void)
 		      (marble_guard_partition_ok(android, name) || !strcmp(name, "persist") ||
 		       !strcmp(name, "modemst1") || !strcmp(name, "modemst2") || !strcmp(name, "fsg") ||
 		       !strcmp(name, "fsc")));
+		CHECK(marble_guard_partition_ok(use, name) ==
+		      (marble_guard_partition_ok(keep, name) || !strcmp(name, "misc") ||
+		       !strcmp(name, "boot_a") || !strcmp(name, "vendor_boot_a") ||
+		       !strcmp(name, "dtbo_a") || !strcmp(name, "recovery_a")));
+		open_use += marble_guard_partition_ok(use, name);
 		open_keep += marble_guard_partition_ok(keep, name);
 		open_android += marble_guard_partition_ok(android, name);
 		open_trial += marble_guard_partition_ok(trial, name);
 		open_ro += marble_guard_partition_ok(ro, name);
 		open_data += marble_guard_partition_ok(data, name);
 	}
-	CHECK(!names || (open_ro == 1 && open_data == 2 && open_trial == 2 && open_android == 3 && open_keep == 8));
-	printf("guard rules: %d wrong, %u partition names, %u, %u, %u, %u and %u writable\n", bad, names, open_ro,
-	       open_trial, open_data, open_android, open_keep);
+	CHECK(!names || (open_ro == 1 && open_data == 2 && open_trial == 2 && open_android == 3 && open_keep == 8 &&
+			 open_use == 13));
+	printf("guard rules: %d wrong, %u partition names, %u, %u, %u, %u, %u and %u writable\n", bad, names, open_ro,
+	       open_trial, open_data, open_android, open_keep, open_use);
 	return bad != 0;
 }

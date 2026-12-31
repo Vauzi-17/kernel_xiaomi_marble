@@ -1,0 +1,18 @@
+usb: gadget: f_fs: use linear buffers unless told otherwise
+
+The port has the mount option prefer_linear for this. An unmodified recovery does not know it, and
+an older kernel refuses it, so the recovery cannot simply pass it.
+
+diff --git a/drivers/usb/gadget/function/f_fs.c b/drivers/usb/gadget/function/f_fs.c
+index 1f3cd27..99968f4 100644
+--- a/drivers/usb/gadget/function/f_fs.c
++++ b/drivers/usb/gadget/function/f_fs.c
+@@ -2153,6 +2153,8 @@ static int ffs_fs_init_fs_context(struct fs_context *fc)
+ 	ctx->perms.gid = GLOBAL_ROOT_GID;
+ 	ctx->root_mode = S_IFDIR | 0500;
+ 	ctx->no_disconnect = false;
++	/* A recovery from before this option cannot ask for it, and needs it all the same. */
++	ctx->prefer_linear = true;
+ 
+ 	fc->fs_private = ctx;
+ 	fc->ops = &ffs_fs_context_ops;

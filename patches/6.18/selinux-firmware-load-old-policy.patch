@@ -1,0 +1,44 @@
+selinux: let a policy from before "firmware_load" load firmware
+
+Older kernels asked for no permission. The policy of the ROM knows the permission and is
+followed as before.
+
+diff --git a/security/selinux/ss/services.c b/security/selinux/ss/services.c
+index 0fc830d..393bc34 100644
+--- a/security/selinux/ss/services.c
++++ b/security/selinux/ss/services.c
+@@ -199,6 +199,16 @@ static u16 map_class(struct selinux_map *map, u16 pol_value)
+ 	return SECCLASS_NULL;
+ }
+ 
++/*
++ * Loading firmware did not need a permission in older kernels. A policy from that time, such as the one
++ * of an older recovery, cannot grant it, and touch and the audio processor would stay without
++ * firmware. Such a policy gets the old behaviour, for this one permission only.
++ */
++static bool perm_is_newer(u16 tclass, unsigned int i)
++{
++	return tclass == SECCLASS_SYSTEM && ((u32)1 << i) == SYSTEM__FIRMWARE_LOAD;
++}
++
+ static void map_decision(struct selinux_map *map,
+ 			 u16 tclass, struct av_decision *avd,
+ 			 int allow_unknown)
+@@ -211,7 +221,7 @@ static void map_decision(struct selinux_map *map,
+ 		for (i = 0, result = 0; i < n; i++) {
+ 			if (avd->allowed & mapping->perms[i])
+ 				result |= (u32)1<<i;
+-			if (allow_unknown && !mapping->perms[i])
++			if ((allow_unknown || perm_is_newer(tclass, i)) && !mapping->perms[i])
+ 				result |= (u32)1<<i;
+ 		}
+ 		avd->allowed = result;
+@@ -224,7 +234,7 @@ static void map_decision(struct selinux_map *map,
+ 		for (i = 0, result = 0; i < n; i++) {
+ 			if (avd->auditdeny & mapping->perms[i])
+ 				result |= (u32)1<<i;
+-			if (!allow_unknown && !mapping->perms[i])
++			if (!allow_unknown && !perm_is_newer(tclass, i) && !mapping->perms[i])
+ 				result |= (u32)1<<i;
+ 		}
+ 		/*

@@ -1,0 +1,74 @@
+Add the mode "use" for the installed kernel: a recovery can write the boot message and the images of
+slot a, and free blocks may be discarded.
+
+diff --git a/block/marble-guard-rules.h b/block/marble-guard-rules.h
+index af34489..5cb5f62 100644
+--- a/block/marble-guard-rules.h
++++ b/block/marble-guard-rules.h
+@@ -9,6 +9,7 @@ enum marble_guard_mode {
+ 	MARBLE_GUARD_DATA,	/* the same and userdata */
+ 	MARBLE_GUARD_ANDROID,	/* userdata and metadata, for Android itself */
+ 	MARBLE_GUARD_KEEP,	/* the same and what the modem and the sensors save, for a session that stays */
++	MARBLE_GUARD_USE,	/* the same and what a recovery changes, for everyday use */
+ };
+ 
+ /* Anything unknown is the strictest mode. */
+@@ -20,13 +21,16 @@ static inline enum marble_guard_mode marble_guard_parse(const char *text)
+ 		return MARBLE_GUARD_ANDROID;
+ 	if (text && !strcmp(text, "keep"))
+ 		return MARBLE_GUARD_KEEP;
++	if (text && !strcmp(text, "use"))
++		return MARBLE_GUARD_USE;
+ 	return text && !strcmp(text, "data") ? MARBLE_GUARD_DATA : MARBLE_GUARD_RO;
+ }
+ 
+ static inline const char *marble_guard_mode_name(enum marble_guard_mode mode)
+ {
+ 	return mode == MARBLE_GUARD_DATA ? "data" : mode == MARBLE_GUARD_TRIAL ? "trial" :
+-	       mode == MARBLE_GUARD_ANDROID ? "android" : mode == MARBLE_GUARD_KEEP ? "keep" : "ro";
++	       mode == MARBLE_GUARD_ANDROID ? "android" : mode == MARBLE_GUARD_KEEP ? "keep" :
++	       mode == MARBLE_GUARD_USE ? "use" : "ro";
+ }
+ 
+ /* The name is the partition label, or NULL for a whole disk or a partition without a label. */
+@@ -38,8 +42,16 @@ static inline bool marble_guard_partition_ok(enum marble_guard_mode mode, const
+ 		return true;
+ 	if (mode == MARBLE_GUARD_TRIAL)
+ 		return !strcmp(name, "recovery_b");
+-	/* Not frp, misc, keystore or the partition table: nothing of 6.18 has to change those. */
+-	if (mode == MARBLE_GUARD_KEEP)
++	/*
++	 * What a recovery writes: the boot message and the images of slot a. Not slot b, where the
++	 * modules of 6.6 (boot_b) and 6.18 (recovery_b) are.
++	 */
++	if (mode == MARBLE_GUARD_USE &&
++	    (!strcmp(name, "misc") || !strcmp(name, "boot_a") || !strcmp(name, "vendor_boot_a") ||
++	     !strcmp(name, "dtbo_a") || !strcmp(name, "recovery_a")))
++		return true;
++	/* Not frp, keystore or the partition table: nothing of 6.18 has to change those. */
++	if (mode == MARBLE_GUARD_KEEP || mode == MARBLE_GUARD_USE)
+ 		return !strcmp(name, "userdata") || !strcmp(name, "metadata") || !strcmp(name, "persist") ||
+ 		       !strcmp(name, "modemst1") || !strcmp(name, "modemst2") || !strcmp(name, "fsg") ||
+ 		       !strcmp(name, "fsc");
+diff --git a/block/marble-guard.c b/block/marble-guard.c
+index 31f7c4d..55afeed 100644
+--- a/block/marble-guard.c
++++ b/block/marble-guard.c
+@@ -10,7 +10,7 @@
+  * read-only while userdata is refused. State and counts: /proc/marble_guard.
+  *
+  * marble_guard_limit=SECONDS restarts to the bootloader that long after the start, also when
+- * nothing answers any more. After an oops in mode "android" or "keep" everything is refused at once,
++ * nothing answers any more. After an oops in mode "android", "keep" or "use" everything is refused at once,
+  * and the restart follows in five seconds, which mtdoops needs to keep the log. A panic would lose it.
+  *
+  * marble_guard_log=SECONDS saves the kernel log that often, for a phone that freezes and is then reset
+@@ -312,7 +312,7 @@ static int __init marble_guard_init(void)
+ 		pr_info("marble-guard: restart after %u seconds\n", limit);
+ 		schedule_delayed_work(&limit_work, secs_to_jiffies(limit));
+ 	}
+-	if (mode == MARBLE_GUARD_ANDROID || mode == MARBLE_GUARD_KEEP)
++	if (mode == MARBLE_GUARD_ANDROID || mode == MARBLE_GUARD_KEEP || mode == MARBLE_GUARD_USE)
+ 		kmsg_dump_register(&oops_dumper);
+ 	if (log_every)
+ 		marble_guard_start_savers();
