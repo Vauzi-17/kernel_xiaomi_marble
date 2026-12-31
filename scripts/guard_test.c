@@ -25,9 +25,17 @@ int main(void)
 	for (i = 0; i < 256; i++)
 		allowed += marble_guard_scsi_ok(i);
 	CHECK(allowed == 19);
-	for (i = allowed = 0; i < 65536; i++)
-		allowed += marble_guard_rpmb_ok(i);
-	CHECK(allowed == 3 && !marble_guard_rpmb_ok(1) && !marble_guard_rpmb_ok(3));
+	/* Every mode but "use" refuses to write to the RPMB, and no mode may set its key. */
+	for (o = 0; o < 6; o++) {
+		static const enum marble_guard_mode all[] = {
+			MARBLE_GUARD_RO, MARBLE_GUARD_TRIAL, MARBLE_GUARD_DATA, MARBLE_GUARD_ANDROID,
+			MARBLE_GUARD_KEEP, MARBLE_GUARD_USE };
+
+		for (i = allowed = 0; i < 65536; i++)
+			allowed += marble_guard_rpmb_ok(all[o], i);
+		CHECK(allowed == (all[o] == use ? 4 : 3) && !marble_guard_rpmb_ok(all[o], 1));
+		CHECK(marble_guard_rpmb_ok(all[o], 3) == (all[o] == use));
+	}
 	for (i = allowed = 0; i < 256; i++)
 		for (f = 0; f < 256; f++)
 			for (o = 0; o < 256; o++)
@@ -87,7 +95,7 @@ int main(void)
 		       !strcmp(name, "fsc")));
 		CHECK(marble_guard_partition_ok(use, name) ==
 		      (marble_guard_partition_ok(keep, name) || !strcmp(name, "misc") ||
-		       !strcmp(name, "boot_a") || !strcmp(name, "vendor_boot_a") ||
+		       !strcmp(name, "rescue") || !strcmp(name, "boot_a") || !strcmp(name, "vendor_boot_a") ||
 		       !strcmp(name, "dtbo_a") || !strcmp(name, "recovery_a")));
 		open_use += marble_guard_partition_ok(use, name);
 		open_keep += marble_guard_partition_ok(keep, name);
@@ -97,7 +105,7 @@ int main(void)
 		open_data += marble_guard_partition_ok(data, name);
 	}
 	CHECK(!names || (open_ro == 1 && open_data == 2 && open_trial == 2 && open_android == 3 && open_keep == 8 &&
-			 open_use == 13));
+			 open_use == 14));
 	printf("guard rules: %d wrong, %u partition names, %u, %u, %u, %u, %u and %u writable\n", bad, names, open_ro,
 	       open_trial, open_data, open_android, open_keep, open_use);
 	return bad != 0;

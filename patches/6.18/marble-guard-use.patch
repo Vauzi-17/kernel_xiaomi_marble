@@ -1,8 +1,8 @@
-Add the mode "use" for the installed kernel: a recovery can write the boot message and the images of
-slot a, and free blocks may be discarded.
+Add the mode "use" for the installed kernel: a recovery can write the boot message, its cache and the images
+of slot a, the secure world can write its own storage, and free blocks may be discarded.
 
 diff --git a/block/marble-guard-rules.h b/block/marble-guard-rules.h
-index af34489..5cb5f62 100644
+index af34489..d354382 100644
 --- a/block/marble-guard-rules.h
 +++ b/block/marble-guard-rules.h
 @@ -9,6 +9,7 @@ enum marble_guard_mode {
@@ -38,11 +38,11 @@ index af34489..5cb5f62 100644
 -	/* Not frp, misc, keystore or the partition table: nothing of 6.18 has to change those. */
 -	if (mode == MARBLE_GUARD_KEEP)
 +	/*
-+	 * What a recovery writes: the boot message and the images of slot a. Not slot b, where the
++	 * What a recovery writes: the boot message, its cache and the images of slot a. Not slot b, where the
 +	 * modules of 6.6 (boot_b) and 6.18 (recovery_b) are.
 +	 */
 +	if (mode == MARBLE_GUARD_USE &&
-+	    (!strcmp(name, "misc") || !strcmp(name, "boot_a") || !strcmp(name, "vendor_boot_a") ||
++	    (!strcmp(name, "misc") || !strcmp(name, "rescue") || !strcmp(name, "boot_a") || !strcmp(name, "vendor_boot_a") ||
 +	     !strcmp(name, "dtbo_a") || !strcmp(name, "recovery_a")))
 +		return true;
 +	/* Not frp, keystore or the partition table: nothing of 6.18 has to change those. */
@@ -50,8 +50,27 @@ index af34489..5cb5f62 100644
  		return !strcmp(name, "userdata") || !strcmp(name, "metadata") || !strcmp(name, "persist") ||
  		       !strcmp(name, "modemst1") || !strcmp(name, "modemst2") || !strcmp(name, "fsg") ||
  		       !strcmp(name, "fsc");
+@@ -86,10 +98,15 @@ static inline bool marble_guard_scsi_ok(unsigned char opcode)
+ 	return false;
+ }
+ 
+-/* RPMB requests: 2 read counter, 4 read data, 5 read result. 1 sets the key and 3 writes. */
+-static inline bool marble_guard_rpmb_ok(unsigned int type)
++/*
++ * RPMB requests: 2 read counter, 4 read data, 5 read result. 1 sets the key and 3 writes. Only the
++ * secure world can sign a write. KeyMint needs it in everyday use: the recovery reports another patch
++ * level than Android, so the key of the storage is upgraded for that one start, and the counter for
++ * that is in there. Setting the key is never right.
++ */
++static inline bool marble_guard_rpmb_ok(enum marble_guard_mode mode, unsigned int type)
+ {
+-	return type == 2 || type == 4 || type == 5;
++	return type == 2 || type == 4 || type == 5 || (type == 3 && mode == MARBLE_GUARD_USE);
+ }
+ 
+ /* Requests through ufs-bsg: only the queries that read a descriptor, attribute or flag. */
 diff --git a/block/marble-guard.c b/block/marble-guard.c
-index 31f7c4d..55afeed 100644
+index 31f7c4d..fea465d 100644
 --- a/block/marble-guard.c
 +++ b/block/marble-guard.c
 @@ -10,7 +10,7 @@
@@ -63,6 +82,15 @@ index 31f7c4d..55afeed 100644
   * and the restart follows in five seconds, which mtdoops needs to keep the log. A panic would lose it.
   *
   * marble_guard_log=SECONDS saves the kernel log that often, for a phone that freezes and is then reset
+@@ -220,7 +220,7 @@ static bool marble_guard_rpmb(struct scsi_cmnd *cmd)
+ 		if (sg_pcopy_to_buffer(scsi_sglist(cmd), scsi_sg_count(cmd), &type, sizeof(type),
+ 				       pos) != sizeof(type))
+ 			return false;
+-		if (!marble_guard_rpmb_ok(be16_to_cpu(type)))
++		if (!marble_guard_rpmb_ok(READ_ONCE(mode), be16_to_cpu(type)))
+ 			return false;
+ 	}
+ 	return true;
 @@ -312,7 +312,7 @@ static int __init marble_guard_init(void)
  		pr_info("marble-guard: restart after %u seconds\n", limit);
  		schedule_delayed_work(&limit_work, secs_to_jiffies(limit));
