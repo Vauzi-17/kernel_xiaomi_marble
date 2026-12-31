@@ -17,7 +17,8 @@ int main(void)
 	mkdir("/dev", 0755);
 	mount("proc", "/proc", "proc", 0, "");
 	mount("dev", "/dev", "devtmpfs", 0, "");
-	int fd = open("/dev/console", O_RDWR);
+	/* The built-in command line sends /dev/console to ttynull. */
+	int fd = open("/dev/ttyAMA0", O_RDWR);
 	dprintf(fd, "\nQEMU_BOOT_OK\n");
 	sleep(3);
 	sync();
@@ -27,7 +28,7 @@ int main(void)
 C
 aarch64-linux-gnu-gcc -static -O2 -o "$work/init" "$work/init.c"
 (cd "$work" && echo init | cpio -o -H newc --quiet > initrd.cpio)
-timeout 150 qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a710 -smp 4 -m 2048 -nographic -no-reboot \
+timeout 150 qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a710 -smp 4 -m 2048 -nographic -nic none -no-reboot \
   -kernel "$image" -initrd "$work/initrd.cpio" \
   -append "earlycon=pl011,0x9000000 console=ttyAMA0 loglevel=8 ignore_loglevel panic=2 kpti=0 $extra" \
   < /dev/null > "$log" 2>&1 || true
