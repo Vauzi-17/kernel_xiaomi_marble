@@ -1,0 +1,94 @@
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+index aea2663..7241bce 100644
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -572,12 +572,18 @@ static int ufs_qcom_power_up_sequence(struct ufs_hba *hba)
+  */
+ static void ufs_qcom_enable_hw_clk_gating(struct ufs_hba *hba)
+ {
++	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
++	u32 pa_cfg = PA_VS_CLK_CFG_REG_MASK;
+ 	int err;
+ 
+ 	/* Enable UTP internal clock gating */
+ 	ufshcd_rmwl(hba, REG_UFS_CFG2_CGC_EN_ALL, REG_UFS_CFG2_CGC_EN_ALL,
+ 		    REG_UFS_CFG2);
+ 
++	/* Ensure that the clock of the unused Unipro block is gated, as the 6.6 driver does */
++	if (host->hw_ver.major >= 5)
++		ufshcd_rmwl(hba, UNUSED_UNIPRO_CLK_GATED, UNUSED_UNIPRO_CLK_GATED, UFS_AH8_CFG);
++
+ 	/* Ensure that HW clock gating is enabled before next operations */
+ 	ufshcd_readl(hba, REG_UFS_CFG2);
+ 
+@@ -587,14 +593,21 @@ static void ufs_qcom_enable_hw_clk_gating(struct ufs_hba *hba)
+ 	if (err)
+ 		goto out;
+ 
+-	err = ufshcd_dme_rmw(hba, PA_VS_CLK_CFG_REG_MASK,
+-			     PA_VS_CLK_CFG_REG_MASK, PA_VS_CLK_CFG_REG);
++	/*
++	 * ATTR_HW_CGC_EN must stay off on a target whose Unipro clock changes its rate. The device tree says so with "disable-cgc", which
++	 * the upstream driver does not know.
++	 */
++	if (of_property_read_bool(hba->dev->of_node, "disable-cgc"))
++		pa_cfg &= ~PA_VS_CLK_CFG_REG_ATTR_HW_CGC_EN;
++	err = ufshcd_dme_rmw(hba, PA_VS_CLK_CFG_REG_MASK, pa_cfg, PA_VS_CLK_CFG_REG);
+ 	if (err)
+ 		goto out;
+ 
+ 	err = ufshcd_dme_rmw(hba, DME_VS_CORE_CLK_CTRL_DME_HW_CGC_EN,
+ 			     DME_VS_CORE_CLK_CTRL_DME_HW_CGC_EN,
+ 			     DME_VS_CORE_CLK_CTRL);
++	if (!err)
++		dev_info(hba->dev, "Unipro clock gating 0x%x, AH8_CFG 0x%x\n", pa_cfg, ufshcd_readl(hba, UFS_AH8_CFG));
+ out:
+ 	if (err)
+ 		dev_err(hba->dev, "hw clk gating enabled failed\n");
+@@ -1757,6 +1770,10 @@ static int ufs_qcom_set_clk_40ns_cycles(struct ufs_hba *hba,
+ 	return ufshcd_dme_set(hba, UIC_ARG_MIB(PA_VS_CORE_CLK_40NS_CYCLES), reg);
+ }
+ 
++static bool marble_core_clk_div = true;
++module_param(marble_core_clk_div, bool, 0644);
++MODULE_PARM_DESC(marble_core_clk_div, "Set CORE_CLK_DIV_EN at the top clock rate, as the 6.6 driver does (default: on)");
++
+ static int ufs_qcom_set_core_clk_ctrl(struct ufs_hba *hba, bool is_scale_up, unsigned long freq)
+ {
+ 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
+@@ -1816,8 +1833,11 @@ set_core_clk_ctrl:
+ 		core_clk_ctrl_reg |= FIELD_PREP(CLK_1US_CYCLES_MASK, cycles_in_1us);
+ 	}
+ 
+-	/* Clear CORE_CLK_DIV_EN */
+-	core_clk_ctrl_reg &= ~DME_VS_CORE_CLK_CTRL_CORE_CLK_DIV_EN_BIT;
++	/* The 6.6 driver sets CORE_CLK_DIV_EN when the clock goes up and clears it on the way down */
++	if (marble_core_clk_div && is_scale_up && freq != ULONG_MAX)
++		core_clk_ctrl_reg |= DME_VS_CORE_CLK_CTRL_CORE_CLK_DIV_EN_BIT;
++	else
++		core_clk_ctrl_reg &= ~DME_VS_CORE_CLK_CTRL_CORE_CLK_DIV_EN_BIT;
+ 
+ 	err = ufshcd_dme_set(hba,
+ 			    UIC_ARG_MIB(DME_VS_CORE_CLK_CTRL),
+diff --git a/drivers/ufs/host/ufs-qcom.h b/drivers/ufs/host/ufs-qcom.h
+index f19c0e9..80b8f06 100644
+--- a/drivers/ufs/host/ufs-qcom.h
++++ b/drivers/ufs/host/ufs-qcom.h
+@@ -28,6 +28,7 @@
+ /* bit and mask definitions for PA_VS_CLK_CFG_REG attribute */
+ #define PA_VS_CLK_CFG_REG      0x9004
+ #define PA_VS_CLK_CFG_REG_MASK GENMASK(8, 0)
++#define PA_VS_CLK_CFG_REG_ATTR_HW_CGC_EN BIT(8)
+ 
+ /* bit and mask definitions for DL_VS_CLK_CFG attribute */
+ #define DL_VS_CLK_CFG          0xA00B
+@@ -205,6 +206,9 @@ enum {
+ #define CC_UFS_ICE_CORE_CLK_REQ_EN	BIT(3)
+ #define CC_UFS_UNIPRO_CORE_CLK_REQ_EN	BIT(4)
+ #define CC_UFS_AUXCLK_REQ_EN		BIT(5)
++#define UNUSED_UNIPRO_CORE_CGC_EN	BIT(11)
++#define UNUSED_UNIPRO_SYMB_CGC_EN	BIT(12)
++#define UNUSED_UNIPRO_CLK_GATED		(UNUSED_UNIPRO_CORE_CGC_EN | UNUSED_UNIPRO_SYMB_CGC_EN)
+ #define UFS_HW_CLK_CTRL_EN	(CC_UFS_SYS_CLK_REQ_EN | CC_UFS_ICE_CORE_CLK_REQ_EN |\
+ 				 CC_UFS_UNIPRO_CORE_CLK_REQ_EN | CC_UFS_AUXCLK_REQ_EN)
+ 
