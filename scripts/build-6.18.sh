@@ -81,7 +81,7 @@ case "${1:?step}" in
     for p in devicetree/gpu-levels-ddr-boost devicetree/panel-size-mm; do
       (cd "$tree/devicetrees" && git apply --verbose "$root/patches/$p.patch")
     done
-    for p in ufs-keep-gdsc-on ufs-samsung-signal ufs-no-clock-scaling ufs-clock-request ufs-scaling-steps ufs-unipro-clock mtdoops-16mib smmu-flush-after-unmap marble-guard marble-guard-log marble-guard-keep marble-guard-use fscrypt-old-provisioning-key overlay-caller-creds adc-charger-scales adc-tm5-drop-val-int-check adc7-wait-for-eoc scm-64bit-dma qrtr-more-lookups qrtr-vendor-group cpufreq-walt-is-schedutil rpmh-fast-path-busy socinfo-vendor-files reboot-to-fastboot slimbus-remote-memory slimbus-satellite-protocol pm-sleep-test-module ffs-linear-by-default selinux-firmware-load-old-policy; do
+    for p in ufs-keep-gdsc-on ufs-samsung-signal ufs-no-clock-scaling ufs-clock-request ufs-scaling-steps ufs-unipro-clock mtdoops-16mib smmu-flush-after-unmap marble-guard marble-guard-log marble-guard-keep marble-guard-use fscrypt-old-provisioning-key overlay-caller-creds adc-charger-scales adc-tm5-drop-val-int-check adc7-wait-for-eoc scm-64bit-dma qrtr-more-lookups qrtr-vendor-group qrtr-mhi-no-late-suspend cpufreq-walt-is-schedutil rpmh-fast-path-busy socinfo-vendor-files reboot-to-fastboot slimbus-remote-memory slimbus-satellite-protocol pm-sleep-test-module ffs-linear-by-default selinux-firmware-load-old-policy; do
       (cd "$tree/common" && git apply --verbose "$root/patches/6.18/$p.patch")
     done
     # KernelSU-Next, built in. Its Kbuild derives the version from the history and the branch name,
