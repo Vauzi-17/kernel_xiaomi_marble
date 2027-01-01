@@ -78,7 +78,7 @@ case "${1:?step}" in
     for p in display-keep-nomap-splash display-retry-stuck-reset display-close-boot-splash kgsl-start-worker-threads video-queue-wait-ops camera-region-buffer-ref audio-swr-register-size goodix-panel-id-early; do
       (cd "$tree/modules" && git apply --verbose "$root/patches/6.18/$p.patch")
     done
-    for p in devicetree/gpu-levels-ddr-boost devicetree/panel-size-mm; do
+    for p in devicetree/gpu-levels-ddr-boost devicetree/panel-size-mm devicetree/panel-130hz; do
       (cd "$tree/devicetrees" && git apply --verbose "$root/patches/$p.patch")
     done
     for p in ufs-keep-gdsc-on ufs-samsung-signal ufs-no-clock-scaling ufs-clock-request ufs-scaling-steps ufs-unipro-clock mtdoops-16mib smmu-flush-after-unmap marble-guard marble-guard-log marble-guard-keep marble-guard-use fscrypt-old-provisioning-key overlay-caller-creds adc-charger-scales adc-tm5-drop-val-int-check adc7-wait-for-eoc scm-64bit-dma qrtr-more-lookups qrtr-vendor-group qrtr-mhi-no-late-suspend cpufreq-walt-is-schedutil rpmh-fast-path-busy socinfo-vendor-files reboot-to-fastboot slimbus-remote-memory slimbus-satellite-protocol pm-sleep-test-module ffs-linear-by-default selinux-firmware-load-old-policy; do
