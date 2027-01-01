@@ -75,7 +75,7 @@ case "${1:?step}" in
     for p in drivers/kgsl-gen7-ahb-cntl drivers/kgsl-lazy-memory drivers/sde-scaler-v2-old-hal; do
       (cd "$tree/modules" && git apply --verbose "$root/patches/$p.patch")
     done
-    for p in display-keep-nomap-splash display-retry-stuck-reset display-close-boot-splash kgsl-start-worker-threads video-queue-wait-ops camera-region-buffer-ref audio-swr-register-size goodix-panel-id-early ipa-teardown-without-napi kgsl-preempt-level-0; do
+    for p in display-keep-nomap-splash display-retry-stuck-reset display-close-boot-splash kgsl-start-worker-threads video-queue-wait-ops camera-region-buffer-ref audio-swr-register-size goodix-panel-id-early ipa-teardown-without-napi kgsl-preempt-level-auto; do
       (cd "$tree/modules" && git apply --verbose "$root/patches/6.18/$p.patch")
     done
     for p in devicetree/gpu-levels-ddr-boost devicetree/panel-size-mm devicetree/panel-130hz; do

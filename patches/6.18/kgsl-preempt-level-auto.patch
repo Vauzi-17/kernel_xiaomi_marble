@@ -1,0 +1,58 @@
+diff --git a/qcom/opensource/graphics-kernel/adreno.h b/qcom/opensource/graphics-kernel/adreno.h
+index 04d4f27..93d1475 100644
+--- a/qcom/opensource/graphics-kernel/adreno.h
++++ b/qcom/opensource/graphics-kernel/adreno.h
+@@ -395,6 +395,8 @@ struct adreno_preemption {
+ 	struct timer_list timer;
+ 	struct work_struct work;
+ 	unsigned int preempt_level;
++	/** @untyped_ctxts: Open contexts without a type, which is how Turnip makes them */
++	atomic_t untyped_ctxts;
+ 	bool skipsaverestore;
+ 	bool usesgmem;
+ 	unsigned int count;
+diff --git a/qcom/opensource/graphics-kernel/adreno_drawctxt.c b/qcom/opensource/graphics-kernel/adreno_drawctxt.c
+index 3b97e6e..c44a7cc 100644
+--- a/qcom/opensource/graphics-kernel/adreno_drawctxt.c
++++ b/qcom/opensource/graphics-kernel/adreno_drawctxt.c
+@@ -496,6 +496,10 @@ adreno_drawctxt_create(struct kgsl_device_private *dev_priv,
+ 		return ERR_PTR(ret);
+ 	}
+ 
++	/* From here every exit goes through adreno_drawctxt_detach() */
++	if (drawctxt->type == KGSL_CONTEXT_TYPE_ANY)
++		atomic_inc(&adreno_dev->preempt.untyped_ctxts);
++
+ 	kgsl_sharedmem_writel(device->memstore,
+ 			KGSL_MEMSTORE_OFFSET(drawctxt->base.id, soptimestamp),
+ 			0);
+@@ -635,6 +639,9 @@ void adreno_drawctxt_detach(struct kgsl_context *context)
+ 	else
+ 		wait_for_timestamp_rb(device, drawctxt);
+ 
++	if (drawctxt->type == KGSL_CONTEXT_TYPE_ANY)
++		atomic_dec(&adreno_dev->preempt.untyped_ctxts);
++
+ 	if (context->user_ctxt_record) {
+ 		gpumem_free_entry(context->user_ctxt_record);
+ 
+diff --git a/qcom/opensource/graphics-kernel/adreno_gen7_preempt.c b/qcom/opensource/graphics-kernel/adreno_gen7_preempt.c
+index 5e6571a..dacea2d 100644
+--- a/qcom/opensource/graphics-kernel/adreno_gen7_preempt.c
++++ b/qcom/opensource/graphics-kernel/adreno_gen7_preempt.c
+@@ -346,7 +346,14 @@ void gen7_preemption_trigger(struct adreno_device *adreno_dev, bool atomic)
+ 	mod_timer(&adreno_dev->preempt.timer,
+ 		jiffies + msecs_to_jiffies(ADRENO_PREEMPT_TIMEOUT));
+ 
+-	cntl = (preempt->preempt_level << 6) | 0x01;
++	/*
++	 * Preemption inside a draw (level 1) makes Turnip fault at wild addresses,
++	 * and level 0 makes the Qualcomm driver hang. So use level 0 only while a
++	 * Turnip context is open.
++	 */
++	cntl = 0x01;
++	if (!atomic_read(&preempt->untyped_ctxts))
++		cntl |= preempt->preempt_level << 6;
+ 
+ 	/* Skip save/restore during L1 preemption */
+ 	if (preempt->skipsaverestore)
