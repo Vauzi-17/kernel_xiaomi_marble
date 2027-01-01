@@ -1,0 +1,22 @@
+diff --git a/qcom/opensource/graphics-kernel/adreno_drawctxt.c b/qcom/opensource/graphics-kernel/adreno_drawctxt.c
+index 16f7643..0ca7de0 100644
+--- a/qcom/opensource/graphics-kernel/adreno_drawctxt.c
++++ b/qcom/opensource/graphics-kernel/adreno_drawctxt.c
+@@ -357,12 +357,12 @@ static int drawctxt_preemption_init(struct kgsl_context *context)
+ 	u64 flags = 0;
+ 
+ 	/*
+-	 * User context record is needed for a6x and beyond targets only. Also,
+-	 * highest priority ringbuffer i.e. RB0 always runs to completion without
+-	 * preemption. Thus, user context records are not needed for RB0.
++	 * User context record is needed for a6x and beyond targets only. RB0 is
++	 * never preempted, but the switch to it still programs a restore address.
++	 * Without a record that address is 0 and the save address stays that of
++	 * the previous context, so give RB0 a record too, as the 5.10 driver does.
+ 	 */
+-	if (!adreno_preemption_feature_set(adreno_dev) || (ADRENO_GPUREV(adreno_dev) < 600) ||
+-			(adreno_get_level(context) == 0))
++	if (!adreno_preemption_feature_set(adreno_dev) || (ADRENO_GPUREV(adreno_dev) < 600))
+ 		return 0;
+ 
+ 	if (context->flags & KGSL_CONTEXT_SECURE)
