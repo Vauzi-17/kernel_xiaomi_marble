@@ -1,0 +1,34 @@
+Do not delete a TX NAPI that was never added.
+
+The command pipe of the modem (IPA_CLIENT_APPS_WAN_LOW_LAT_PROD) gets no TX NAPI, but the teardown
+deletes one for every producer pipe except WAN_PROD. Older kernels returned early for that. 6.18
+takes the lock of napi->dev first, and that is NULL. So every restart with the modem running ended
+in an oops: /data was not unmounted and "reboot bootloader" came back to Android.
+
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c
+index 17ca81a..889d247 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c
+@@ -1966,9 +1966,9 @@ fail_napi:
+ 		netif_napi_del(&ep->sys->napi_rx);
+ 	}
+ 	/* Delete NAPI TX object. */
+ 	if (ipa3_ctx->tx_napi_enable &&
+-		(IPA_CLIENT_IS_PROD(sys_in->client)))
++		(IPA_CLIENT_IS_PROD(sys_in->client)) && ep->sys->napi_tx.dev)
+ 		netif_napi_del(&ep->sys->napi_tx);
+ fail_gen2:
+ 	ipa_pm_deregister(ep->sys->pm_hdl);
+ fail_pm:
+@@ -2048,9 +2048,10 @@ int ipa_teardown_sys_pipe(u32 clnt_hdl)
+ 		/* Delete NAPI TX object. For WAN_PROD, it is deleted
+ 		 * in rmnet_ipa driver.
+ 		 */
+ 		if (ipa3_ctx->tx_napi_enable &&
+-			(ep->client != IPA_CLIENT_APPS_WAN_PROD))
++			(ep->client != IPA_CLIENT_APPS_WAN_PROD) &&
++			ep->sys->napi_tx.dev)
+ 			netif_napi_del(&ep->sys->napi_tx);
+ 	}
+ 
+ 	if(ep->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_CONS) {

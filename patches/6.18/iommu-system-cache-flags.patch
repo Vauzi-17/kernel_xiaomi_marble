@@ -1,0 +1,23 @@
+Give GPU memory the system cache (LLCC) again.
+
+The common kernel dropped Qualcomm's IOMMU_SYS_CACHE flags, so the vendor header defines both as 0.
+msm_kgsl still asks for IOMMU_SYS_CACHE_NWA on gen7, and qcom-io-pgtable-arm.c still knows how to
+write it, but with 0 every GPU buffer ends up as plain non-cacheable memory and never allocates in
+the LLCC slice the driver enables. On 5.10 the flags are bits 6 and 7. Both bits are free in 6.18.
+Only msm_kgsl uses them.
+
+--- a/include/linux/qcom-iommu-util.h
++++ b/include/linux/qcom-iommu-util.h
+@@ -35,9 +35,9 @@
+ #define QCOM_IOMMU_ATOS_TRANS_DEFAULT	(0U)
+ 
+ #ifndef IOMMU_SYS_CACHE
+-/* Attributes are not supported, so render them ineffective. */
+-#define IOMMU_SYS_CACHE		(0)
+-#define IOMMU_SYS_CACHE_NWA	(0)
++/* The same bits as on 5.10. qcom-io-pgtable-arm.c turns them into memory attributes. */
++#define IOMMU_SYS_CACHE		(1 << 6)
++#define IOMMU_SYS_CACHE_NWA	(1 << 7)
+ #endif
+ 
+ /* vendor iommu fault flags */
