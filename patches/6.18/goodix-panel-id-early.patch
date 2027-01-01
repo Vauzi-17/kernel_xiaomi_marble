@@ -1,0 +1,80 @@
+diff --git a/qcom/opensource/touch-drivers/goodix_berlin_driver/goodix_ts_core.c b/qcom/opensource/touch-drivers/goodix_berlin_driver/goodix_ts_core.c
+index d1f8552..6e2a582 100644
+--- a/qcom/opensource/touch-drivers/goodix_berlin_driver/goodix_ts_core.c
++++ b/qcom/opensource/touch-drivers/goodix_berlin_driver/goodix_ts_core.c
+@@ -1042,6 +1042,38 @@ static int goodix_parse_dt_resolution(struct device_node *node,
+ 	return 0;
+ }
+ 
++/*
++ * The pull-up of the panel id pins is fed by the panel. They read 0 and 0 while the display driver has the panel switched off
++ * after closing the boot logo, and that looks like the other panel. So look early and more than once, and keep the one answer
++ * that only a lit panel gives.
++ */
++static bool goodix_panel_is_first;
++
++static bool goodix_read_panel_id(struct device_node *node, int *val_a, int *val_b)
++{
++	int gpio_a = of_get_named_gpio(node, "goodix,panel-id-gpio-a", 0);
++	int gpio_b = of_get_named_gpio(node, "goodix,panel-id-gpio-b", 0);
++
++	if (!gpio_is_valid(gpio_a) || !gpio_is_valid(gpio_b))
++		return false;
++
++	*val_a = gpio_get_value(gpio_a);
++	*val_b = gpio_get_value(gpio_b);
++	if (*val_a == 0 && *val_b == 1)
++		goodix_panel_is_first = true;
++	return true;
++}
++
++static void goodix_sample_panel_id(const char *when)
++{
++	struct device_node *node = of_find_node_with_property(NULL, "goodix,panel-id-gpio-a");
++	int val_a, val_b;
++
++	if (node && goodix_read_panel_id(node, &val_a, &val_b))
++		ts_info("panel id at %s a:%d b:%d", when, val_a, val_b);
++	of_node_put(node);
++}
++
+ /**
+  * goodix_parse_dt_panel_id - pick the firmware and config files from the
+  * panel id GPIOs, like the stock Xiaomi driver: panel id a low and b high
+@@ -1056,17 +1088,13 @@ static void goodix_parse_dt_panel_id(struct device_node *node,
+ 	struct goodix_ts_board_data *board_data)
+ {
+ 	const char *fw_name, *cfg_name;
+-	int gpio_a, gpio_b, val_a, val_b;
++	int val_a, val_b;
+ 	bool second;
+ 
+-	gpio_a = of_get_named_gpio(node, "goodix,panel-id-gpio-a", 0);
+-	gpio_b = of_get_named_gpio(node, "goodix,panel-id-gpio-b", 0);
+-	if (!gpio_is_valid(gpio_a) || !gpio_is_valid(gpio_b))
++	if (!goodix_read_panel_id(node, &val_a, &val_b))
+ 		return;
+ 
+-	val_a = gpio_get_value(gpio_a);
+-	val_b = gpio_get_value(gpio_b);
+-	second = !(val_a == 0 && val_b == 1);
++	second = !goodix_panel_is_first;
+ 
+ 	if (of_property_read_string(node, second ? "goodix,firmware-nameb" :
+ 				    "goodix,firmware-namea", &fw_name) ||
+@@ -2751,6 +2779,7 @@ static int goodix_ts_probe(struct platform_device *pdev)
+ 	bool is_primary;
+ 
+ 	ts_info("goodix_ts_probe IN");
++	goodix_sample_panel_id("probe");
+ 
+ 	if (!core_module_prob_sate)
+ 		mutex_init(&goodix_later_init_tmutex);
+@@ -2965,6 +2994,7 @@ static int __init goodix_ts_core_init(void)
+ 	int ret = 0;
+ 
+ 	ts_info("Core layer init:%s", GOODIX_DRIVER_VERSION);
++	goodix_sample_panel_id("init");
+ 
+ 	ret = goodix_spi_bus_init();
+ 	ret |= goodix_i2c_bus_init();
