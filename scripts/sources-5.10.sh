@@ -3,6 +3,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 source "$root/sources-5.10.env"
+source "$root/scripts/mirrors.sh"
 work=${WORK:-$root/work}
 mkdir -p "$work"
 linux="$work/linux"

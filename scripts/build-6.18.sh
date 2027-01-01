@@ -4,6 +4,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 source "$root/sources-6.18.env"
+source "$root/scripts/mirrors.sh"
 : "${RUNNER_TEMP:?}"
 port="$RUNNER_TEMP/porting"
 tree="$RUNNER_TEMP/marble618"

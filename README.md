@@ -65,6 +65,8 @@ for s in config image modules collect; do bash scripts/build-5.10.sh $s; done
 [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `ci:`, `docs:`, `refactor:`, `chore:`.
 
 ## Sources
+The builds fetch these from forks, see `scripts/mirrors.sh`, so they keep working if an original disappears.
+
 - Kernel: [marble-indonesia/kernel_xiaomi_sm8450](https://github.com/marble-indonesia/kernel_xiaomi_sm8450)
 - Kernel 6.6 patches and build scripts: [AMD178B/Marble-6.6-Porting](https://github.com/AMD178B/Marble-6.6-Porting) by ZeroArch
 - Kernel 6.6, vendor modules and device tree: [tgiraud2007](https://github.com/tgiraud2007), based on [cupid-development](https://github.com/cupid-development)
