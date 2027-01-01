@@ -7,6 +7,7 @@ set -a
 source "$root/sources-6.6.env"
 MARBLE_FRAGMENT="$root/configs/ksunext-6.6.config"
 set +a
+source "$root/scripts/mirrors.sh"
 : "${RUNNER_TEMP:?}" "${VARIANT:?}"
 port="$RUNNER_TEMP/porting"
 tree="$RUNNER_TEMP/marble"
