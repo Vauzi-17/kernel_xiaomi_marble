@@ -23,13 +23,15 @@ Linux 6.18.39 with KernelSU-Next 33757, SUSFS 2.4.0 and ntsync, tested on a POCO
 - Deep sleep with Wi-Fi, modem and Bluetooth on. PPS fast charging.
 - An unmodified OrangeFox recovery, including touch and reading `/data`.
 - Heavy games through Winlator: Resident Evil 4 and Resident Evil 2 (both remakes, Direct3D 12) on Turnip. 3DMark Wild Life scores 8579 to 8600 with Adreno driver 863.1 and a small GPU undervolt that is not in this repository, about the same as on 5.10 (8541 to 8612).
+- AnTuTu 12.0.5 finished with 1,594,283 points: CPU 577,574, GPU 352,368, memory 294,721, UX 369,620. That is one run at 60 Hz with Vulkan driver 891.17, all clocks held at their top and the vendor thermal service off. An older run on 5.10 (AnTuTu 12.0.4, other driver and settings) gave 1,580,546 with higher CPU and GPU scores, so the two are not a clean comparison.
+- One idle night of 6.6 hours, airplane mode with Wi-Fi on: 94 % of the time asleep, 0.76 % battery per hour. The unused SD card driver (`sdhci_msm`) kept the phone awake for 5 seconds at every wake, so unload it on phones without a card slot.
 
 **Not tested**
 - Calls, SMS and mobile data.
 - A GPS position. The receiver starts and sees satellites indoors, but had no fix yet.
 - Reading an NFC tag. The chip answers and polls.
 - USB OTG devices, the infrared blaster, the fingerprint reader and a screen lock.
-- Battery drain over a whole night, headset microphones and buttons.
+- Battery drain over a night with the SIM on, headset microphones and buttons.
 
 **Known problems**
 - USB audio (DACs and USB-C headsets) probably has no sound: the Qualcomm offload driver is not ported.
